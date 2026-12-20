@@ -1,0 +1,8 @@
+.dart_tool/
+build/
+.idea/
+*.iml
+.flutter-plugins*
+*.sqlite*
+.env
+.DS_Store
