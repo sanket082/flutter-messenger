@@ -27,15 +27,6 @@ void main() {
       http.Response ok(Object value) => http.Response(jsonEncode(value), 200);
       if (request.url.path == '/signup') {
         expect(jsonDecode(request.body)['name'], 'alice');
-        return ok({'challenge': 'signup-id'});
-      }
-      if (request.url.path == '/verify') {
-        final input = jsonDecode(request.body);
-        expect(input['challenge'], 'signup-id');
-        expect(input['email'], 'alice@example.org');
-        if (input['code'] != '012345') {
-          return http.Response(jsonEncode({'error': 'Incorrect code'}), 400);
-        }
         return ok({'name': 'alice', 'token': 'test'});
       }
       expect(request.headers['Authorization'], 'Bearer test');
@@ -65,16 +56,7 @@ void main() {
     await tester.enterText(fields.at(0), 'alice');
     await tester.enterText(fields.at(1), 'alice@example.org');
     await tester.enterText(fields.at(2), 'password');
-    await tap('Send code');
-    expect(find.text('Confirm your email'), findsOneWidget);
-    expect(find.text('Messages'), findsNothing);
-    await tester.enterText(fields, '999999');
-    await tap('Confirm and sign in');
-    expect(find.text('Incorrect code'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 61));
-    await tap('Resend code');
-    await tester.enterText(fields, '012345');
-    await tap('Confirm and sign in');
+    await tap('Create account');
     await tester.enterText(fields, 'bo');
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();

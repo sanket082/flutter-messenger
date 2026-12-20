@@ -70,54 +70,26 @@ class _AccessState extends State<Access> {
   final email = TextEditingController();
   final password = TextEditingController();
   final username = TextEditingController();
-  final code = TextEditingController();
-  String? challenge;
-  Timer? cooldown;
-  int seconds = 0;
   bool signup = false, busy = false, hidden = true;
   String? error;
 
   @override
   void dispose() {
-    cooldown?.cancel();
-    code.dispose();
     email.dispose();
     password.dispose();
     username.dispose();
     super.dispose();
   }
 
-  Future<void> submit({bool resend = false}) async {
+  Future<void> submit() async {
     if (busy) return;
     setState(() { busy = true; error = null; });
     try {
-      final verifying = challenge != null && !resend;
-      final result = await widget.api.request(
-        verifying ? 'verify' : signup ? 'signup' : 'login', {
-          'email': email.text.trim(),
-          if (verifying) ...{
-            'challenge': challenge, 'code': code.text.trim(),
-          } else ...{
-            'password': password.text,
-            if (signup) 'name': username.text.trim(),
-          },
-        },
-      );
+      final result = await widget.api.request(signup ? 'signup' : 'login', {
+        'email': email.text.trim(), 'password': password.text,
+        if (signup) 'name': username.text.trim(),
+      });
       if (!mounted) return;
-      if (signup && !verifying) {
-        setState(() {
-          challenge = result['challenge'];
-          code.clear();
-          busy = false;
-          seconds = 60;
-        });
-        cooldown?.cancel();
-        cooldown = Timer.periodic(const Duration(seconds: 1), (timer) {
-          setState(() => seconds--);
-          if (seconds == 0) timer.cancel();
-        });
-        return;
-      }
       widget.api.name = result['name'];
       widget.api.token = result['token'];
       widget.done();
@@ -138,56 +110,30 @@ class _AccessState extends State<Access> {
             const Text('Ripple', style: TextStyle(fontSize: 30, fontWeight: FontWeight.bold)),
           ]),
           const SizedBox(height: 28),
-          Text(challenge != null ? 'Confirm your email' : signup ? 'Create your account' : 'Welcome back',
+          Text(signup ? 'Create your account' : 'Welcome back',
               style: Theme.of(context).textTheme.headlineSmall),
           const SizedBox(height: 20),
-          if (challenge != null) ...[
-            Text('Enter the six-digit code sent to ${email.text.trim()}. '
-                'It expires in 10 minutes. Check your spam folder too.'),
+          if (signup) ...[
+            TextField(controller: username, autocorrect: false,
+              decoration: const InputDecoration(labelText: 'Username', prefixText: '@',
+                helperText: '3–24 letters, digits or underscores')),
             const SizedBox(height: 16),
-            TextField(
-              key: const ValueKey('verification'),
-              controller: code, autofocus: true, enabled: !busy,
-              keyboardType: TextInputType.number,
-              autofillHints: const [AutofillHints.oneTimeCode],
-              maxLength: 6, onSubmitted: (_) => submit(),
-              decoration: const InputDecoration(labelText: 'Confirmation code'),
-            ),
-          ] else ...[
-            if (signup) ...[
-              TextField(enabled: !busy, controller: username, autocorrect: false,
-                decoration: const InputDecoration(labelText: 'Username', prefixText: '@',
-                  helperText: '3–24 letters, digits or underscores')),
-              const SizedBox(height: 16),
-            ],
-            TextField(enabled: !busy, controller: email, keyboardType: TextInputType.emailAddress,
-                autocorrect: false, decoration: const InputDecoration(labelText: 'Email')),
-            const SizedBox(height: 16),
-            TextField(enabled: !busy, controller: password, obscureText: hidden, autocorrect: false,
-              onSubmitted: (_) => submit(),
-              decoration: InputDecoration(labelText: 'Password',
-                helperText: signup ? '8–128 characters' : null,
-                suffixIcon: IconButton(tooltip: hidden ? 'Show password' : 'Hide password',
-                  onPressed: () => setState(() => hidden = !hidden),
-                  icon: Icon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined)))),
           ],
+          TextField(controller: email, keyboardType: TextInputType.emailAddress,
+              autocorrect: false, decoration: const InputDecoration(labelText: 'Email')),
+          const SizedBox(height: 16),
+          TextField(controller: password, obscureText: hidden, autocorrect: false,
+            onSubmitted: (_) => submit(),
+            decoration: InputDecoration(labelText: 'Password',
+              helperText: signup ? '8–128 characters' : null,
+              suffixIcon: IconButton(tooltip: hidden ? 'Show password' : 'Hide password',
+                onPressed: () => setState(() => hidden = !hidden),
+                icon: Icon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined)))),
           if (error != null) Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
           const SizedBox(height: 20),
           FilledButton(onPressed: busy ? null : submit,
             style: FilledButton.styleFrom(minimumSize: const Size(0, 50)),
-            child: Text(busy ? 'Please wait…' : challenge != null ? 'Confirm and sign in' : signup ? 'Send code' : 'Sign in')),
-          if (challenge != null) ...[
-            TextButton(
-              onPressed: busy || seconds > 0 ? null : () => submit(resend: true),
-              child: Text(seconds > 0 ? 'Resend code in ${seconds}s' : 'Resend code'),
-            ),
-            TextButton(onPressed: busy ? null : () => setState(() {
-              cooldown?.cancel();
-              challenge = null;
-              error = null;
-              code.clear();
-            }), child: const Text('Edit sign-up details')),
-          ] else
+            child: Text(busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in')),
           TextButton(onPressed: busy ? null : () => setState(() {
             signup = !signup; error = null; password.clear();
           }), child: Text(signup ? 'Already registered? Sign in' : 'New to Ripple? Sign up')),
