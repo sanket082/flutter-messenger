@@ -14,7 +14,8 @@ class Problem implements Exception {
 class Api {
   static const base = String.fromEnvironment('API_URL',
       defaultValue: 'http://127.0.0.1:8787');
-  final client = http.Client();
+  final http.Client client;
+  Api({http.Client? client}) : client = client ?? http.Client();
   String name = '';
   String token = '';
   void Function()? expired;

@@ -1,3 +1,7 @@
+import "dart:convert";
+import "package:http/http.dart" as http;
+import "package:http/testing.dart";
+import "package:ripple_chat/api.dart";
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ripple_chat/main.dart';
@@ -13,5 +17,58 @@ void main() {
     await tester.tap(find.text('Already registered? Sign in'));
     await tester.pumpAndSettle();
     expect(find.text('Username'), findsNothing);
+  });
+
+  testWidgets('register, search, send a message and return to inbox', (tester) async {
+    final sent = <RowData>[];
+    final client = MockClient((request) async {
+      http.Response ok(Object value) => http.Response(jsonEncode(value), 200);
+      if (request.url.path == '/signup') {
+        expect(jsonDecode(request.body)['name'], 'alice');
+        return ok({'name': 'alice', 'token': 'test'});
+      }
+      expect(request.headers['Authorization'], 'Bearer test');
+      switch (request.url.path) {
+        case '/inbox':
+          return ok([for (final m in sent) {...m, 'name': 'bob'}]);
+        case '/people':
+          expect(request.url.queryParameters['q'], 'bo');
+          return ok([{'name': 'bob'}]);
+        case '/messages':
+          expect(request.url.queryParameters['peer'], 'bob');
+          if (request.method == 'GET') return ok(sent);
+          sent.add({'id': 1, 'body': jsonDecode(request.body)['body'],
+            'sender': 'alice', 'sent': DateTime.now().millisecondsSinceEpoch});
+          return ok(sent.single);
+        default:
+          throw StateError(request.url.path);
+      }
+    });
+    await tester.pumpWidget(Ripple(api: Api(client: client)));
+    Future<void> tap(String label) async {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    await tap('New to Ripple? Sign up');
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'alice');
+    await tester.enterText(fields.at(1), 'alice@example.org');
+    await tester.enterText(fields.at(2), 'password');
+    await tap('Create account');
+    await tester.enterText(fields, 'bo');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    await tap('@bob');
+    await tester.enterText(fields, 'Hello Bob');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(sent.single['body'], 'Hello Bob');
+    expect(find.byType(SelectableText), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.text('Hello Bob'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

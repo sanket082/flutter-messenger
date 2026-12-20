@@ -6,13 +6,14 @@ import 'chat.dart';
 void main() => runApp(const Ripple());
 
 class Ripple extends StatefulWidget {
-  const Ripple({super.key});
+  final Api? api;
+  const Ripple({super.key, this.api});
   @override
   State<Ripple> createState() => _RippleState();
 }
 
 class _RippleState extends State<Ripple> {
-  final api = Api();
+  late final Api api = widget.api ?? Api();
   final nav = GlobalKey<NavigatorState>();
 
   @override
