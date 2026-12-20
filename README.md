@@ -4,6 +4,46 @@ A simple Flutter web messenger with a local Node.js API. Register with an email 
 
 ## Run locally
 
+### Windows (PowerShell)
+
+These steps run Ripple in Chrome on Windows. Install Git for Windows, Node.js 24.2 or later, Google Chrome and the Flutter stable SDK. Add the Flutter SDK's `bin` folder to your user `Path`, then open a new PowerShell window.
+
+**1. Check your tools.** Confirm that Chrome appears in the device list.
+
+```powershell
+git --version
+node --version
+flutter --version
+flutter devices
+```
+
+If PowerShell cannot find a command, check your `Path` and reopen PowerShell. If Chrome is missing, run `flutter doctor -v` and check the Chrome section.
+
+**2. Start the API in the first PowerShell window.** Sign in to GitHub if prompted to access the private repository. Clone only on the first run.
+
+```powershell
+Set-Location $HOME
+git clone https://github.com/sanket082/flutter-messenger.git
+Set-Location "$HOME\flutter-messenger"
+node .\server\api.mjs
+```
+
+Leave this window running. You should see `Ripple API on http://127.0.0.1:8787`.
+
+**3. Start Flutter in a second PowerShell window.**
+
+```powershell
+Set-Location "$HOME\flutter-messenger"
+flutter pub get
+flutter run -d chrome --web-hostname localhost --web-port 7357
+```
+
+Chrome should open at http://localhost:7357. Keep this hostname and port so the app matches the API's allowed web origin. If you cloned elsewhere, use that project folder in both windows.
+
+To stop Ripple, press `q` in the Flutter window and `Ctrl+C` in the API window.
+
+### macOS and Linux
+
 Install Flutter stable (Dart 3.5 or later), Chrome and Node.js 24.2+.
 From a terminal on macOS or Linux run
 
@@ -19,6 +59,8 @@ Leave the API running. In another terminal in the same project directory run
 flutter pub get
 flutter run -d chrome --web-hostname localhost --web-port 7357
 ```
+
+### Try messaging on any platform
 
 Open http://localhost:7357 in a second tab. Select **New to Ripple? Sign up** in each tab and register two different email addresses and usernames. Search for the other username (with or without @), select the result, send a message and reply in the other tab. Use **Load earlier messages** to page back through longer chats.
 
