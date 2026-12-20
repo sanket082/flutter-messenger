@@ -3,6 +3,8 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'api.dart';
+import 'media.dart';
+import 'package:file_selector/file_selector.dart';
 
 String stamp(BuildContext context, int millis) {
   final date = DateTime.fromMillisecondsSinceEpoch(millis);
@@ -67,18 +69,38 @@ class _ChatState extends State<Chat> {
     }
   }
 
+  XFile? selected;
+  Future<void> choose() async {
+    try {
+      final file = await openFile(acceptedTypeGroups: [formats]);
+      if (file == null) return;
+      await checkSize(file);
+      if (mounted) setState(() => selected = file);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e is Problem ? e.message : 'Cannot open this file.')));
+    }
+  }
+
   Future<void> send() async {
     final text = draft.text.trim();
-    if (sending || text.isEmpty) return;
+    final file = selected;
+    if (sending || (text.isEmpty && file == null)) return;
     setState(() => sending = true);
     try {
-      final RowData message = await widget.api.request(path, {'body': text});
+      final RowData message = file == null
+          ? await widget.api.request(path, {'body': text})
+          : await widget.api.upload(widget.peer, await file.readAsBytes(), text);
       if (!mounted) return;
       draft.clear();
+      selected = null;
       setState(() => messages[message['id']] = message);
       if (scroll.hasClients) scroll.jumpTo(0);
     } on Problem catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not send. Please try again.')));
     } finally {
       if (mounted) setState(() => sending = false);
     }
@@ -114,7 +136,7 @@ class _ChatState extends State<Chat> {
                 final m = messages[ids[i]]!;
                 final mine = m['sender'] == widget.api.name;
                 final ink = mine ? colors.onPrimary : colors.onSurface;
-                return Align(alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+                return Align(key: ValueKey(ids[i]), alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
                   child: Container(
                     constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width.clamp(0,720).toDouble()*.75),
                     margin: const EdgeInsets.symmetric(vertical: 4),
@@ -122,16 +144,33 @@ class _ChatState extends State<Chat> {
                     decoration: BoxDecoration(color: mine ? colors.primary : Colors.white,
                       borderRadius: BorderRadius.circular(18)),
                     child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                      SelectableText(m['body'],style: TextStyle(color: ink,fontSize: 16)),
+                      if (m['mime'] != null) ...[
+                        Attachment(widget.api, m),
+                        const SizedBox(height: 6),
+                      ],
+                      if (m['body'] != '')
+                        SelectableText(m['body'],style: TextStyle(color: ink,fontSize: 16)),
                       const SizedBox(height: 4),
                       Text(stamp(context,m['sent']),style: TextStyle(color: ink,fontSize: 11)),
                     ])));
               })),
+        if (selected != null) ...[
+          if (sending) const LinearProgressIndicator(),
+          ListTile(
+            leading: const Icon(Icons.attachment),
+            title: Text(selected!.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: sending ? const Text('Uploading…') : null,
+            trailing: IconButton(tooltip: 'Remove attachment', icon: const Icon(Icons.close),
+              onPressed: sending ? null : () => setState(() => selected = null)),
+          ),
+        ],
         Padding(padding: const EdgeInsets.all(12),child: Row(children: [
+          IconButton(tooltip: 'Attach image or video', icon: const Icon(Icons.add_photo_alternate_outlined),
+            onPressed: sending ? null : choose),
           Expanded(child: TextField(controller: draft, maxLength: 2000,
             readOnly: sending, textInputAction: TextInputAction.send,
             onSubmitted: (_) => send(),
-            decoration: const InputDecoration(hintText: 'Write a message',counterText: ''))),
+            decoration: InputDecoration(hintText: selected == null ? 'Write a message' : 'Add a caption',counterText: ''))),
           const SizedBox(width: 10),
           IconButton.filled(tooltip: 'Send', onPressed: sending ? null : send,
             icon: const Icon(Icons.send_rounded)),

@@ -7,21 +7,65 @@ const derive = promisify(scrypt);
 const digest = token => createHash('sha256').update(token).digest('hex');
 const fail = (status, message) => { throw Object.assign(new Error(message), {status}); };
 
-async function readBody(req) {
-  if (req.headers['content-type']?.split(';')[0] !== 'application/json')
-    fail(415, 'Expected JSON.');
+async function readBytes(req, limit) {
+  if (Number(req.headers['content-length']) > limit) fail(413, 'Request too large.');
   const chunks = [];
   let size = 0;
   for await (const data of req) {
     size += data.length;
-    if (size > 16384) fail(413, 'Request too large.');
+    if (size > limit) fail(413, 'Request too large.');
     chunks.push(data);
   }
+  return Buffer.concat(chunks);
+}
+
+async function readBody(req) {
+  if (req.headers['content-type']?.split(';')[0] !== 'application/json')
+    fail(415, 'Expected JSON.');
+  const bytes = await readBytes(req, 16384);
   try {
-    const value = JSON.parse(Buffer.concat(chunks).toString());
+    const value = JSON.parse(bytes.toString());
     if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   } catch {}
   fail(400, 'Invalid JSON.');
+}
+
+const MiB = 1024 * 1024;
+
+// Classify by container signature, never by the supplied filename or MIME type.
+function mediaType(data) {
+  const at = (offset, text) => data.toString('latin1', offset, offset + text.length) === text;
+  if (data.length < 16) return null;
+  if (at(0, '\x89PNG\r\n\x1a\n') && at(12,'IHDR')) return 'image/png';
+  if (at(0, '\xff\xd8\xff') && at(data.length - 2, '\xff\xd9')) return 'image/jpeg';
+  if (at(0,'RIFF') && at(8,'WEBP') && at(12,'VP8')) return 'image/webp';
+  if (at(4,'ftyp') && /^(isom|iso[2-9]|mp4[12]|avc1|M4V |dash)$/.test(data.toString('latin1',8,12)))
+    return 'video/mp4';
+  if (at(0,'\x1a\x45\xdf\xa3') && data.subarray(0,128).includes('webm')) return 'video/webm';
+  return null;
+}
+
+async function readMedia(req) {
+  const bytes = await readBytes(req, 25 * MiB + 16384);
+  let form;
+  try {
+    form = await new Response(bytes, {headers: {'content-type': req.headers['content-type']}}).formData();
+  } catch {
+    fail(400, 'Invalid upload.');
+  }
+  const file = form.get('file');
+  const caption = form.get('body') ?? '';
+  if (!(file instanceof File) || form.getAll('file').length !== 1)
+    fail(400, 'Choose one file.');
+  if (typeof caption !== 'string' || caption.trim().length > 2000)
+    fail(400, 'Caption too long.');
+  const data = Buffer.from(await file.arrayBuffer());
+  const mime = mediaType(data);
+  if (!mime) fail(415, 'Choose a JPEG, PNG, WebP, MP4 or WebM file.');
+  const image = mime.startsWith('image/');
+  if (data.length > (image ? 8 : 25) * MiB)
+    fail(413, image ? 'Images must be 8 MiB or smaller.' : 'Videos must be 25 MiB or smaller.');
+  return {body: caption.trim(), mime, data};
 }
 
 export function messenger(file = 'ripple.sqlite') {
@@ -31,11 +75,13 @@ export function messenger(file = 'ripple.sqlite') {
     'CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password BLOB NOT NULL)',
     'CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, name TEXT REFERENCES users, expires INTEGER NOT NULL)',
     'CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, sender TEXT REFERENCES users, recipient TEXT REFERENCES users, body TEXT NOT NULL, sent INTEGER NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS attachments (message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, mime TEXT NOT NULL, data BLOB NOT NULL)',
     'CREATE INDEX IF NOT EXISTS outgoing ON messages(sender,recipient,id)',
     'CREATE INDEX IF NOT EXISTS incoming ON messages(recipient,sender,id)'
   ].join(';'));
   const sql = query => db.prepare(query);
   const limits = new Map();
+  let uploads = 0;
   async function route(req) {
     const url = new URL(req.url, 'http://localhost');
     const path = req.method + ' ' + url.pathname;
@@ -85,7 +131,18 @@ export function messenger(file = 'ripple.sqlite') {
       return sql('SELECT name FROM users WHERE name GLOB ? AND name<>? ORDER BY name LIMIT 25').all(q+'*',me);
     }
     if (path === 'GET /inbox') {
-      return sql('WITH mine AS (SELECT *, CASE WHEN sender=? THEN recipient ELSE sender END AS name FROM messages WHERE sender=? OR recipient=?) SELECT name,body,sent,sender FROM mine WHERE id IN (SELECT max(id) FROM mine GROUP BY name) ORDER BY id DESC').all(me,me,me);
+      return sql(`WITH mine AS (
+        SELECT *, CASE WHEN sender=? THEN recipient ELSE sender END AS name
+        FROM messages WHERE sender=? OR recipient=?
+      ) SELECT name,body,sent,sender,mime FROM mine
+        LEFT JOIN attachments ON message_id=id
+        WHERE id IN (SELECT max(id) FROM mine GROUP BY name) ORDER BY id DESC`).all(me,me,me);
+    }
+    if (req.method === 'GET' && /^\/media\/[0-9]+$/.test(url.pathname)) {
+      const file = sql(`SELECT mime,data FROM messages JOIN attachments ON message_id=id
+        WHERE id=? AND (sender=? OR recipient=?)`).get(url.pathname.slice(7),me,me);
+      if (!file) fail(404, 'Attachment unavailable.');
+      return file;
     }
     const peer = url.searchParams.get('peer');
     if (!peer || peer === me || !sql('SELECT 1 FROM users WHERE name=?').get(peer))
@@ -93,7 +150,29 @@ export function messenger(file = 'ripple.sqlite') {
     if (path === 'GET /messages') {
       const before = Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
       if (!Number.isSafeInteger(before)) fail(400,'Invalid cursor.');
-      return sql('SELECT id,sender,body,sent FROM messages WHERE id<? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY id DESC LIMIT 50').all(before,me,peer,peer,me);
+      return sql('SELECT id,sender,body,sent,mime,length(data) AS bytes FROM messages LEFT JOIN attachments ON message_id=id WHERE id<? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY id DESC LIMIT 50').all(before,me,peer,peer,me);
+    }
+    if (path === 'POST /media') {
+      if (!req.headers['content-type']?.startsWith('multipart/form-data;'))
+        fail(415, 'Expected a file upload.');
+      if (uploads >= 3) fail(503, 'Server busy. Please retry.');
+      uploads++;
+      try {
+        const {body,mime,data} = await readMedia(req);
+        const sent = Date.now();
+        db.exec('BEGIN');
+        try {
+          const {lastInsertRowid:id} = sql('INSERT INTO messages(sender,recipient,body,sent) VALUES(?,?,?,?)').run(me,peer,body,sent);
+          sql('INSERT INTO attachments VALUES(?,?,?)').run(id,mime,data);
+          db.exec('COMMIT');
+          return {id,sender:me,body,sent,mime,bytes:data.length};
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+      } finally {
+        uploads--;
+      }
     }
     if (path === 'POST /messages') {
       const input = await readBody(req);
@@ -101,7 +180,7 @@ export function messenger(file = 'ripple.sqlite') {
       if (!body || body.length > 2000) fail(400,'Enter 1–2000 characters.');
       const sent = Date.now();
       const {lastInsertRowid:id} = sql('INSERT INTO messages(sender,recipient,body,sent) VALUES(?,?,?,?)').run(me,peer,body,sent);
-      return {id,sender:me,body,sent};
+      return {id,sender:me,body,sent,mime:null,bytes:null};
     }
     fail(404,'Unknown endpoint.');
   }
@@ -116,7 +195,15 @@ export function messenger(file = 'ripple.sqlite') {
     res.setHeader('Content-Type','application/json');
     res.setHeader('Cache-Control','no-store');
     try {
-      res.end(JSON.stringify(await route(req)));
+      const result = await route(req);
+      if (result.data instanceof Uint8Array) {
+        res.setHeader('Content-Type',result.mime);
+        res.setHeader('X-Content-Type-Options','nosniff');
+        res.setHeader('Content-Security-Policy',"default-src 'none'; sandbox");
+        res.end(result.data);
+      } else {
+        res.end(JSON.stringify(result));
+      }
     } catch (err) {
       res.statusCode = err.status ?? 500;
       res.end(JSON.stringify({error:err.status ? err.message : 'Server error.'}));

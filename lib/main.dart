@@ -238,7 +238,7 @@ class _InboxState extends State<Inbox> {
                     return ListTile(
                       leading: CircleAvatar(child: Text(name[0].toUpperCase())),
                       title: Text('@$name'),
-                      subtitle: looking ? null : Text(item['body'], maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: looking ? null : Text(inboxPreview(item), maxLines: 1, overflow: TextOverflow.ellipsis),
                       trailing: looking ? const Icon(Icons.chat_bubble_outline) : Text(stamp(context,item['sent'])),
                       onTap: () => open(name),
                     );
@@ -246,4 +246,12 @@ class _InboxState extends State<Inbox> {
       ]))),
     );
   }
+}
+
+String inboxPreview(RowData item) {
+  final String? mime = item['mime'];
+  final String text = item['body'];
+  if (mime == null) return text;
+  final kind = mime.startsWith('image/') ? 'Photo' : 'Video';
+  return text.isEmpty ? kind : '$kind · $text';
 }

@@ -44,3 +44,51 @@ test('accounts, search, private conversations and session revocation',async t=>{
   const again=await call('login',null,{email:'alice@example.org',password:'test-pass'});
   assert.deepEqual(await call(chat,again.token),[reply,first]);
 });
+
+test('participant-only media, captions, type and size validation', async t => {
+  const api = messenger(':memory:').listen(0,'127.0.0.1');
+  await once(api,'listening');
+  t.after(()=>api.close());
+  const base = 'http://127.0.0.1:'+api.address().port+'/';
+  async function register(name) {
+    const result = await fetch(base+'signup',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name,email:name+'@example.org',password:'test-pass'})});
+    return {Authorization:'Bearer '+(await result.json()).token};
+  }
+  const alice=await register('alice'), bob=await register('bob'), eve=await register('eve');
+  function upload(data,headers=alice,caption='') {
+    const form=new FormData();
+    form.append('body',caption);
+    form.append('file',new Blob([data]),'example.png');
+    return fetch(base+'media?peer=bob',{method:'POST',headers,body:form});
+  }
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
+  // Five-frame blue WebM, generated with FFmpeg.
+  const video = Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJdEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggJH7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAaQAAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WICwznpzDL8RacgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QCYloA4JCwgSC6gSCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WICwznpzDL8RZnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjIwMDAwMDAwMAAfQ7Z1QJ7ngQCjvYEAAIDQAgCdASogACAAAEcIhYWIhYSIAgICdaoD+AIIIQg9AP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjlYEAKACxAQAFEKwAGAAYWC/0AAhwAKOVgQBQALEBAAUQrAAYABhYL/QACHAAo5WBAHgAsQEABRCsABgAGFgv9AAIcACjlYEAoACxAQAFEKwAGAAYWC/0AAhwABxTu2uRu4+zgQC3iveBAfGCAaPwgQM=','base64');
+  assert.equal((await upload(png,{})).status,401);
+  assert.equal((await upload('plain text')).status,415);
+  assert.equal((await upload(Buffer.concat([png,Buffer.alloc(8*1024*1024)]))).status,413);
+  assert.equal((await upload(png,alice,'x'.repeat(2001))).status,400);
+  for (const [data,mime,caption] of [[png,'image/png','a photo'],[video,'video/webm','']]) {
+    const response=await upload(data,alice,caption);
+    assert.equal(response.status,200);
+    const message=await response.json();
+    assert.equal(message.mime,mime);
+    assert.equal(message.body,caption);
+    assert.equal(message.bytes,data.length);
+    const url=base+'media/'+message.id;
+    for (const headers of [alice,bob]) {
+      const file=await fetch(url,{headers});
+      assert.equal(file.headers.get('content-type'),mime);
+      assert.deepEqual(Buffer.from(await file.arrayBuffer()),data);
+    }
+    assert.equal((await fetch(url)).status,401);
+    assert.equal((await fetch(url,{headers:eve})).status,404);
+    const history=await (await fetch(base+'messages?peer=alice',{headers:bob})).json();
+    assert.deepEqual(history[0],message);
+    const inbox=await (await fetch(base+'inbox',{headers:bob})).json();
+    assert.equal(inbox[0].mime,mime);
+    assert.equal(inbox[0].data,undefined);
+  }
+});

@@ -86,3 +86,12 @@ The API test uses a temporary in-memory database. It covers registration, duplic
 ## Scope
 
 This is a local development project. Only the web runner is included. Email addresses serve as login identifiers and are not verified. There is no password recovery, push notification service or end-to-end encryption. The SQLite file contains message text. Keep it private. Before a public deployment, add HTTPS, email verification, abuse controls and database backups.
+
+## Photos and videos
+
+Open a chat, select **Attach image or video**, choose a file, and optionally add a caption. Press **Send** to upload. Use **Remove attachment** to cancel before sending.
+
+- Send one JPEG, PNG or WebP image up to 8 MiB, or one MP4 or WebM video up to 25 MiB. Tap an image to zoom. Select **Open video** to download it and use the browser's playback controls. Playback depends on browser codec support. The server does not transcode or strip metadata.
+- Uploads use authenticated multipart requests. Only the two participants can fetch an attachment by message ID. Chat polling returns metadata, and the app fetches images as they appear and videos on demand.
+- Deploy the updated API and Flutter build together. The API creates the attachments table in the existing SQLite database on startup. Keep the same database working directory. Allow at least 26 MiB per request through any reverse proxy.
+- Files are stored as SQLite BLOBs without end-to-end encryption. Back up the database, monitor available disk space and set storage quotas before opening registration to the public. The server checks file signatures and sizes, without scanning or fully decoding media.
