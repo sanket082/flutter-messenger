@@ -1,8 +1,35 @@
 # Ripple
 
-A simple Flutter web messenger with a local Node.js API. Register with an email address, password and unique username, then search for another username to start a one-to-one conversation.
+A simple Flutter web messenger with a local Node.js API. Register with an email address, password and unique username, confirm the email address, then search for another username to start a one-to-one conversation.
+
+## Email confirmation
+
+Select **Send code**, enter the six-digit code in the same tab and choose **Confirm and sign in**. A new account becomes searchable only after confirmation. Existing accounts keep their original login. Codes expire after ten minutes or five failed attempts. Request a replacement after 60 seconds. A successful resend invalidates the previous code. Reloading the page or restarting the API requires starting sign-up again.
+
+### Configure real email on Windows, Linux or Raspberry Pi
+
+1. [Verify your sending domain in Resend](https://resend.com/docs/dashboard/domains/introduction) and create a sending API key for that domain.
+2. In the project root create a private file named `.env` containing the following settings. Replace both placeholders. Keep credentials on the API server, outside any web root, out of Git and out of Flutter builds.
+
+```dotenv
+RESEND_API_KEY=replace_with_your_sending_key
+EMAIL_FROM=Ripple <confirm@yourdomain.com>
+```
+
+3. Run `node --env-file=.env server/api.mjs` from the project root instead of the local test command below. No npm packages are required. If delivery is unavailable, new registrations stop until email is configured. The API does not return codes to the browser.
+4. For the Raspberry Pi service, deploy **both** `server/api.mjs` and `server/mail.mjs` together. Put the settings in a root-owned file at `/etc/ripple.env` with permissions `0600`. Add these lines to the service's `[Service]` section, replacing the example origin with your actual HTTPS site.
+
+```ini
+EnvironmentFile=/etc/ripple.env
+Environment=NODE_ENV=production
+Environment=WEB_ORIGIN=https://chat.yourdomain.com
+```
+
+Run `sudo systemctl daemon-reload` and `sudo systemctl restart ripple`. Rebuild and publish the Flutter client with the updated API at the same time. For a single-domain reverse proxy use `flutter build web --dart-define=API_URL=https://chat.yourdomain.com/api`. Pending registrations are held in memory on one API instance. Confirmed accounts and chats remain in SQLite.
 
 ## Run locally
+
+The commands below enable **local testing only**. Read the code in the API terminal. No email is sent in this mode. Never enable `RIPPLE_DEV_CODES` on a publicly accessible server. For actual delivery use the real email instructions above.
 
 ### Windows (PowerShell)
 
@@ -25,6 +52,7 @@ If PowerShell cannot find a command, check your `Path` and reopen PowerShell. If
 Set-Location $HOME
 git clone https://github.com/sanket082/flutter-messenger.git
 Set-Location "$HOME\flutter-messenger"
+$env:RIPPLE_DEV_CODES = "1"
 node .\server\api.mjs
 ```
 
@@ -50,7 +78,7 @@ From a terminal on macOS or Linux run
 ```sh
 git clone https://github.com/sanket082/flutter-messenger.git
 cd flutter-messenger
-node server/api.mjs
+RIPPLE_DEV_CODES=1 node server/api.mjs
 ```
 
 Leave the API running. In another terminal in the same project directory run
@@ -81,8 +109,8 @@ flutter test
 flutter build web
 ```
 
-The API test uses a temporary in-memory database. It covers registration, duplicate accounts, login, username search, spoofed sender input, two-way chat, pagination, third-party isolation and logout. The widget test switches between the sign-in and registration forms.
+The API test uses a temporary in-memory database. It covers registration, duplicate accounts, login, username search, spoofed sender input, two-way chat, pagination, third-party isolation and logout. The tests also cover code expiry, failed attempts, resend, replay, mail errors and the Flutter registration-to-chat flow with a mock API.
 
 ## Scope
 
-This is a local development project. Only the web runner is included. Email addresses serve as login identifiers and are not verified. There is no password recovery, push notification service or end-to-end encryption. The SQLite file contains message text. Keep it private. Before a public deployment, add HTTPS, email verification, abuse controls and database backups.
+This is a local development project. Only the web runner is included. New sign-ups require email confirmation when using real delivery. There is no password recovery, push notification service or end-to-end encryption. The SQLite file contains message text. Keep it private. Before a public deployment, add HTTPS, abuse controls and database backups.
