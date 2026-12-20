@@ -1,4 +1,6 @@
 import 'dart:async';
+// Keep the Material import compatible with Flutter releases before 3.47.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'api.dart';
 import 'chat.dart';
