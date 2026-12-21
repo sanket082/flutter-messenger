@@ -271,6 +271,34 @@ test('self-deletion requires password and confirmation and removes only related 
   await call(endpoint,a,{password},400);
   await call(endpoint,a,{password:'incorrect',confirm:true},403);
   assert.equal((await call('messages?peer=alice',b)).length,2);
+  const unrelated=await call('media?peer=carol',b,packet());
+  const fixture=new DatabaseSync(path);
+  fixture.exec(`
+    CREATE TABLE recovery_messages AS SELECT * FROM messages WHERE 0;
+    CREATE TABLE recovery_attachments AS SELECT * FROM attachments WHERE 0;
+    CREATE TABLE recovery_sessions AS SELECT * FROM sessions;
+    CREATE TABLE recovery_blocks AS SELECT * FROM blocks;
+    CREATE TABLE recovery_identities AS SELECT * FROM identities;
+    CREATE TABLE recovery_avatars AS SELECT * FROM avatars;
+    INSERT INTO recovery_messages(id,sender,recipient,body,sent) VALUES
+      (${unrelated.id},'missing','alice','received',1),
+      (1234,'alice','missing','sent',2),
+      (${attachment.id},'bob','missing','unrelated',3);
+    INSERT INTO recovery_attachments(message_id,mime,data) VALUES
+      (${unrelated.id},'image/png',X'01'),(1234,'image/png',X'02'),
+      (${attachment.id},'image/png',X'03');
+    CREATE TRIGGER fail_delete BEFORE DELETE ON users
+      BEGIN SELECT RAISE(ABORT,'test rollback'); END;
+  `);
+  try {
+    await call(endpoint,a,{password,confirm:true},500);
+    for (const table of ['messages','attachments','recovery_messages','recovery_attachments']) {
+      assert.ok(fixture.prepare('SELECT count(*) AS n FROM '+table).get().n >= 2);
+    }
+    assert.equal(fixture.prepare('SELECT count(*) AS n FROM retired_names').get().n,0);
+    assert.equal(fixture.prepare('SELECT count(*) AS n FROM recovery_messages').get().n,3);
+    fixture.exec('DROP TRIGGER fail_delete');
+  } finally { fixture.close(); }
   assert.deepEqual(await call(endpoint,a,{name:'bob',password,confirm:true}),{deleted:true});
   for(const token of [a,second]) await call('profile',token,undefined,401);
   await call('login',null,credentials,401);
@@ -278,9 +306,19 @@ test('self-deletion requires password and confirmation and removes only related 
   assert.deepEqual(await call('people?q=alice',b),[]);
   assert.deepEqual((await call('profile',c)).blocked,[]);
   await call('media/'+attachment.id,b,undefined,404);
-  assert.equal((await call('messages?peer=carol',b))[0].body,kept);
+  assert.equal((await call('messages?peer=carol',b))[1].body,kept);
   const db=new DatabaseSync(path,{readOnly:true});
-  for(const table of ['blocks','attachments','avatars']) {
+  const values = query => db.prepare(query).all().map(row=>Object.values(row)[0]);
+  assert.deepEqual(values('SELECT name FROM users ORDER BY name'),['bob','carol']);
+  assert.deepEqual(values('SELECT message_id FROM attachments'),[unrelated.id]);
+  assert.deepEqual(values('SELECT message_id FROM recovery_attachments'),[attachment.id]);
+  assert.deepEqual(values('SELECT body FROM recovery_messages'),['unrelated']);
+  assert.deepEqual(values('SELECT sender FROM messages ORDER BY id'),['bob','bob']);
+  for (const prefix of ['', 'recovery_']) {
+    assert.deepEqual(values('SELECT name FROM '+prefix+'sessions ORDER BY name'),['bob','carol']);
+    assert.deepEqual(values('SELECT owner FROM '+prefix+'identities ORDER BY owner'),['bob','carol']);
+  }
+  for(const table of ['blocks','avatars','recovery_blocks','recovery_avatars']) {
     assert.equal(db.prepare('SELECT count(*) AS n FROM '+table).get().n,0);
   }
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);

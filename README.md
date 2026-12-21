@@ -126,7 +126,7 @@ Back up the database before upgrading. The API makes the email column optional w
 
 Open **My profile → Delete account**, enter your current password and select **Delete permanently**. Cancel to keep the account unchanged.
 
-Deletion signs you out on every device. It removes your login, profile picture, blocks and all conversations involving you, including messages and attachments from both participants. Other conversations are unaffected. The server keeps a hash of the retired username to prevent reuse. This action cannot be undone in the app. Existing backups and copies people have downloaded can still contain data.
+Deletion signs you out on every device. It removes your login, profile picture, blocks and all conversations involving you, including messages and attachments from both participants. The database removes both sent and received messages, attachments, public keys, sessions, profile pictures and block entries from active and associated recovery tables in a single transaction. If any step fails, all changes roll back. Other conversations are unaffected. The server keeps a hash of the retired username to prevent reuse. This action cannot be undone in the app. Existing backups and copies people have downloaded can still contain data.
 
 ## Windows startup error during the email migration
 
@@ -140,4 +140,4 @@ node -e "const {DatabaseSync,backup}=require('node:sqlite'); const db=new Databa
 
 After the backup succeeds, run `git pull --ff-only` and `node .\server\api.mjs`. Keep the backup private. Do not remove the database, WAL or SHM files.
 
-The legacy upgrade moves records with missing parents into private SQLite tables named `recovery_sessions`, `recovery_messages`, `recovery_attachments`, `recovery_blocks`, `recovery_avatars` or `recovery_identities` as needed. This includes files belonging to a disconnected message. Recovered rows are outside the active app and its account deletion flow. They are not assigned to future accounts. Review their retention separately. The startup log lists counts only. If an unexpected relationship is broken or an archive name is already occupied, the transaction rolls back instead of overwriting anything.
+The legacy upgrade moves records with missing parents into private SQLite tables named `recovery_sessions`, `recovery_messages`, `recovery_attachments`, `recovery_blocks`, `recovery_avatars` or `recovery_identities` as needed. This includes files belonging to a disconnected message. Recovery records are hidden from the app. Account deletion also clears matching recovery records and the files linked to those recovered messages. Files with no parent message cannot be attributed to a user by ID alone and require separate review. The startup log lists counts only. If an unexpected relationship is broken or an archive name is already occupied, the transaction rolls back instead of overwriting anything.

@@ -176,6 +176,33 @@ export function messenger(file = 'ripple.sqlite') {
       return {...item, ...(avatar && {avatar}), ...(blocked && {blocked})};
     });
   }
+  // Run inside the authenticated deletion transaction. Recovery tables have
+  // no foreign keys and can reuse the same IDs as unrelated live messages.
+  function removeAccountData(name) {
+    const tables = new Set(sql("SELECT name FROM sqlite_schema WHERE type='table'").all().map(r=>r.name));
+    for (const prefix of ['', 'recovery_']) {
+      const messages = prefix+'messages';
+      const attachments = prefix+'attachments';
+      const related = 'sender=? OR recipient=?';
+      if (tables.has(messages)) {
+        if (tables.has(attachments)) {
+          sql('DELETE FROM '+attachments+' WHERE message_id IN (SELECT id FROM '+messages+
+              ' WHERE '+related+')').run(name,name);
+        }
+        sql('DELETE FROM '+messages+' WHERE '+related).run(name,name);
+      }
+      for (const [table,column] of [['sessions','name'],['avatars','owner'],['identities','owner']]) {
+        if (tables.has(prefix+table)) {
+          sql('DELETE FROM '+prefix+table+' WHERE '+column+'=?').run(name);
+        }
+      }
+      if (tables.has(prefix+'blocks')) {
+        sql('DELETE FROM '+prefix+'blocks WHERE owner=? OR peer=?').run(name,name);
+      }
+    }
+    if (sql('DELETE FROM users WHERE name=?').run(name).changes !== 1)
+      throw new Error('Account deletion did not complete.');
+  }
   const limits = new Map();
   let uploads = 0;
   async function route(req) {
@@ -250,12 +277,7 @@ export function messenger(file = 'ripple.sqlite') {
         if (!sql('SELECT 1 FROM sessions WHERE key=? AND name=? AND expires>?').get(key,me,Date.now()))
           fail(401,'Please sign in again.');
         sql('INSERT INTO retired_names VALUES(?)').run(digest(me));
-        sql('DELETE FROM sessions WHERE name=?').run(me);
-        sql('DELETE FROM blocks WHERE owner=? OR peer=?').run(me,me);
-        sql('DELETE FROM avatars WHERE owner=?').run(me);
-        // The attachments foreign key cascades on message deletion.
-        sql('DELETE FROM messages WHERE sender=? OR recipient=?').run(me,me);
-        sql('DELETE FROM users WHERE name=?').run(me);
+        removeAccountData(me);
         db.exec('COMMIT');
       } catch (error) {
         db.exec('ROLLBACK');
