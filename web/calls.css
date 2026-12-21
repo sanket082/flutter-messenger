@@ -1,0 +1,12 @@
+dialog.ripple-call {box-sizing:border-box; width:min(94vw,700px);max-height:94dvh;text-align:center;border:none;border-radius:24px;background:#17204b;color:#fff;padding:24px 16px;font:16px system-ui}
+.ripple-call::backdrop{background:#101630a8;backdrop-filter:blur(6px)}
+.ripple-call header{text-transform:uppercase;letter-spacing:2px;font-size:12px;color:#bac8ff}
+.ripple-call h2{margin:10px auto 0;overflow-wrap:anywhere}
+.ripple-call p{margin:8px 0 20px;color:#d6dffc}
+.ripple-call section{position:relative;background:#080c19;border-radius:14px;overflow:hidden;margin-bottom:18px}
+.ripple-call video{width:100%;height:min(48dvh,460px);display:block;object-fit:contain}
+.ripple-call video+video{position:absolute;bottom:12px;right:12px;width:26%;height:32%;object-fit:cover;border-radius:10px;transform:scaleX(-1)}
+.ripple-call footer{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+.ripple-call button{cursor:pointer;border:none;padding:12px 16px;border-radius:24px;font:600 14px system-ui;color:white;background:#354687;min-height:44px}
+.ripple-call button:focus-visible{outline:3px solid #fff}
+.ripple-call button:hover{filter:brightness(1.15)}

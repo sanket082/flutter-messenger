@@ -1,3 +1,4 @@
+import {installCalls} from './calls.mjs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
@@ -116,7 +117,7 @@ function archiveLegacyOrphans(db) {
   return archive;
 }
 
-export function messenger(file = 'ripple.sqlite') {
+export function messenger(file = 'ripple.sqlite', {ringMs} = {}) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
   db.exec([
@@ -283,11 +284,19 @@ export function messenger(file = 'ripple.sqlite') {
         db.exec('ROLLBACK');
         throw error;
       }
+      calls.revoke(me);
       limits.delete(id);
       return {deleted:true};
     }
     if (path === 'POST /logout') {
       sql('DELETE FROM sessions WHERE key=?').run(key);
+      calls.revoke(me,key);
+      return {};
+    }
+    if (path === 'GET /calls') return calls.history(me);
+    if (path === 'GET /calls/missed') return {count:calls.missed(me)};
+    if (path === 'POST /calls/seen') {
+      calls.seen(me,(await readBody(req)).through);
       return {};
     }
     if (path === 'GET /profile') {
@@ -342,6 +351,7 @@ export function messenger(file = 'ripple.sqlite') {
     if (path === 'POST /block' || path === 'POST /unblock') {
       if (path === 'POST /block') sql('INSERT OR IGNORE INTO blocks VALUES(?,?)').run(me,peer);
       else sql('DELETE FROM blocks WHERE owner=? AND peer=?').run(me,peer);
+      if (path === 'POST /block') calls.block(me,peer);
       return status(me,peer);
     }
     if (path === 'GET /messages') {
@@ -410,6 +420,11 @@ export function messenger(file = 'ripple.sqlite') {
       res.statusCode = err.status ?? 500;
       res.end(JSON.stringify({error:err.status ? err.message : 'Server error.'}));
     }
+  });
+  const calls = installCalls(server, {
+    sql, digest, identity, ringMs,
+    auth: key => sql('SELECT name FROM sessions WHERE key=? AND expires>?').get(key,Date.now())?.name,
+    blocked: (me,peer) => status(me,peer).unavailable,
   });
   server.on('close',()=>db.close());
   return server;

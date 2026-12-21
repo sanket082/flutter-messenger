@@ -23,6 +23,12 @@ void main() {
     final outbound = await a.connect('bob',b.publicKey);
     final inbound = await b.connect('alice',a.publicKey);
     expect(inbound.safety,outbound.safety);
+    final info = {'id':'first','kind':'video','type':'signal'};
+    const description='example SDP with DTLS fingerprint';
+    final box=await outbound.protectSignal({...info,'clear':description});
+    expect(await inbound.protectSignal({...info,'box':box}),description);
+    await expectLater(inbound.protectSignal({...info,'id':'next','box':box}),throwsA(anything));
+    await expectLater(inbound.protectSignal({...info,'kind':'voice','box':box}),throwsA(anything));
     final original = Uint8List.fromList([10,23,50,95,0]);
     final sent = await outbound.encrypt('private 📎',data:original,filename:'secret.pdf');
     expect(sent.body, isNot(contains('private')));

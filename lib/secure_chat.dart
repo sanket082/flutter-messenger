@@ -111,6 +111,18 @@ class Conversation {
     return _json(['ripple-message-v1',sender,sender == me ? peer : me]);
   }
 
+  // Separate authenticated context from stored chat messages. The entire
+  // SDP (including DTLS fingerprints) and ICE candidates are sealed.
+  Future<String> protectSignal(Map<String,dynamic> event) async {
+    final outbound = event.containsKey('clear');
+    final aad = _json(['ripple-call-v1',event['id'],event['kind'],event['type'],
+      outbound ? me : peer, outbound ? peer : me]);
+    if (outbound) {
+      return base64Encode(await _seal(utf8.encode(event['clear']),_key,aad));
+    }
+    return utf8.decode(await _open(base64Decode(event['box']),_key,aad));
+  }
+
   Future<({String body, Uint8List? file})> encrypt(String text,
       {Uint8List? data, String? filename}) async {
     final payload = <String,dynamic>{'text':text};

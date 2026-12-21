@@ -10,7 +10,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - run: node --test server/*.test.mjs
+      - run: npm ci --ignore-scripts
+      - run: npm test
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -28,4 +29,5 @@ jobs:
         with:
           node-version: 26
       - run: node --version
-      - run: node --test server/api.test.mjs
+      - run: npm ci --ignore-scripts
+      - run: npm test

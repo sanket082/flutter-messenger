@@ -1,3 +1,4 @@
+import 'calls.dart';
 import 'secure_chat.dart';
 import 'profile.dart';
 import 'dart:async';
@@ -232,6 +233,12 @@ class _ChatState extends State<Chat> {
         const SizedBox(width: 10),
         Expanded(child: Text('@'+widget.peer, overflow: TextOverflow.ellipsis)),
       ]), actions: [
+        if (secure != null && !unavailable && !changing) ...[
+          IconButton(tooltip:'Voice call',icon:const Icon(Icons.call_outlined),
+            onPressed:()=>dial(secure!,'voice')),
+          IconButton(tooltip:'Video call',icon:const Icon(Icons.videocam_outlined),
+            onPressed:()=>dial(secure!,'video')),
+        ],
         if (secure != null)
           IconButton(tooltip: 'Verify encryption', onPressed: showSafety,
             icon: const Icon(Icons.lock_outline)),

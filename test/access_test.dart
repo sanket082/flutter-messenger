@@ -52,6 +52,10 @@ void main() {
             return http.Response(jsonEncode({'error':'Incorrect password.'}),403);
           }
           return ok({'deleted':true});
+        case '/calls/missed':
+          return ok({'count':0});
+        case '/calls':
+          return ok([]);
         case '/profile':
           return ok({'blocked': <String>[]});
         case '/block':
@@ -94,10 +98,13 @@ void main() {
     expect(sent.single['body'], isNot(contains('Hello Bob')));
     expect(find.byType(SelectableText), findsOneWidget);
     expect(find.byTooltip('Attach image, video or document'), findsOneWidget);
+    expect(find.byTooltip('Voice call'), findsOneWidget);
+    expect(find.byTooltip('Video call'), findsOneWidget);
     await tester.tap(find.byTooltip('Block user'));
     await tester.pumpAndSettle();
     await tap('Block');
     expect(find.byTooltip('Send'), findsNothing);
+    expect(find.byTooltip('Voice call'), findsNothing);
     expect(find.text('You blocked this user.'), findsOneWidget);
     await tap('Unblock');
     await tester.tap(find.widgetWithText(FilledButton, 'Unblock'));
@@ -108,6 +115,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
     expect(find.text('Encrypted message'), findsOneWidget);
+    await tester.tap(find.byTooltip('Calls'));
+    await tester.pumpAndSettle();
+    expect(find.text('No calls yet'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('My profile'));
     await tester.pumpAndSettle();
     expect(find.text('Upload picture'), findsOneWidget);

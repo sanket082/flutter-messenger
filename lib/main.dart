@@ -1,3 +1,4 @@
+import 'calls.dart';
 import 'secure_chat.dart';
 import 'profile.dart';
 import 'dart:async';
@@ -27,6 +28,7 @@ class _RippleState extends State<Ripple> {
   }
 
   void clear() {
+    stopCalls();
     nav.currentState?.popUntil((r) => r.isFirst);
     setState(() {
       api.identity = null;
@@ -166,6 +168,33 @@ class _InboxState extends State<Inbox> {
   int generation = 0;
   bool chatting = false, dismissed = false;
   RowData? profile;
+  int missed = 0;
+
+  void listenForCalls() {
+    startCalls(widget.api,(notice) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(notice)));
+      updateMissed();
+    });
+  }
+
+  Future<void> updateMissed() async {
+    if (widget.api.token.isEmpty) return;
+    try {
+      final result=await widget.api.request('calls/missed');
+      if (mounted && missed!=result['count']) setState(()=>missed=result['count']);
+    } on Problem {
+      // Let the ordinary inbox refresh handle connectivity errors.
+    }
+  }
+
+  Future<void> history() async {
+    final peer=await Navigator.of(context).push(MaterialPageRoute<String>(
+      builder:(_)=>CallHistory(widget.api)));
+    if (!mounted || widget.api.token.isEmpty) return;
+    updateMissed();
+    if (peer != null) open(peer);
+  }
 
   Future<void> loadProfile() async {
     try {
@@ -179,6 +208,7 @@ class _InboxState extends State<Inbox> {
   Future<void> showProfile() async {
     await loadProfile();
     if (!mounted || profile == null || widget.api.token.isEmpty) return;
+    final previousIdentity = widget.api.identity;
     final deleted = await Navigator.of(context).push(MaterialPageRoute<bool>(
       builder: (_) => Profile(widget.api, profile!)));
     if (mounted && deleted == true) {
@@ -188,6 +218,7 @@ class _InboxState extends State<Inbox> {
       return;
     }
     if (mounted && widget.api.token.isNotEmpty) {
+      if (previousIdentity != widget.api.identity) listenForCalls();
       loadProfile();
       load();
     }
@@ -196,9 +227,12 @@ class _InboxState extends State<Inbox> {
   @override
   void initState() {
     super.initState();
+    listenForCalls();
+    updateMissed();
     loadProfile();
     load();
     poll = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (poll!.tick % 3 == 0) updateMissed();
       if (!chatting && search.text.trim().isEmpty && rows != null) load();
     });
   }
@@ -233,6 +267,7 @@ class _InboxState extends State<Inbox> {
 
   @override
   void dispose() {
+    stopCalls();
     debounce?.cancel();
     poll?.cancel();
     search.dispose();
@@ -244,6 +279,8 @@ class _InboxState extends State<Inbox> {
     final looking = search.text.trim().isNotEmpty;
     return Scaffold(
       appBar: AppBar(title: const Text('Messages'), actions: [
+        IconButton(tooltip:'Calls', onPressed:history, icon:Badge(
+          isLabelVisible:missed>0,label:Text('$missed'),child:const Icon(Icons.call_outlined))),
         IconButton(tooltip: 'My profile', onPressed: showProfile,
           icon: Avatar(widget.api, widget.api.name, profile?['avatar'], radius: 17)),
         IconButton(tooltip: 'Sign out', icon: const Icon(Icons.logout), onPressed: () async {
