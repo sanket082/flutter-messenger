@@ -1,6 +1,6 @@
 # Ripple
 
-A simple Flutter web messenger with a local Node.js API. Register with an email address, password and unique username, then search for another username to start a one-to-one conversation.
+A simple Flutter web messenger with a local Node.js API. Register with a unique username and password, then search for another username to start a one-to-one conversation.
 
 ## Run locally
 
@@ -62,11 +62,11 @@ flutter run -d chrome --web-hostname localhost --web-port 7357
 
 ### Try messaging on any platform
 
-Open http://localhost:7357 in a second tab. Select **New to Ripple? Sign up** in each tab and register two different email addresses and usernames. Search for the other username (with or without @), select the result, send a message and reply in the other tab. Use **Load earlier messages** to page back through longer chats.
+Open http://localhost:7357 in a second tab. Select **New to Ripple? Sign up** in each tab and register two different usernames. Search for the other username (with or without @), select the result, send a message and reply in the other tab. Use **Load earlier messages** to page back through longer chats.
 
 ## How it works
 
-- Usernames are case-insensitive and use 3–24 ASCII letters, digits or underscores. Prefix search returns up to 25 other users. Emails are excluded from search results.
+- Usernames are case-insensitive and use 3–24 ASCII letters, digits or underscores. Prefix search returns up to 25 other users. Sign in with your username and password. Existing accounts can also sign in with their original email address. New accounts do not store an email address.
 - The API stores accounts, messages and session records in `ripple.sqlite` in the current working directory. No npm packages, API keys or cloud project are required.
 - Open chats poll every two seconds. The inbox polls every three seconds when search is empty. History loads in pages of 50.
 - Passwords use salted scrypt hashes. The client keeps its bearer token in memory, so reloading requires signing in again. Sessions expire after 24 hours. Sign out revokes the current session when the API is reachable.
@@ -85,7 +85,7 @@ The API test uses a temporary in-memory database. It covers registration, duplic
 
 ## Scope
 
-This is a local development project. Only the web runner is included. Email addresses serve as login identifiers and are not verified. There is no password recovery, push notification service or end-to-end encryption. The SQLite file contains message text. Keep it private. Before a public deployment, add HTTPS, email verification, abuse controls and database backups.
+This is a local development project. Only the web runner is included. There is no password recovery, push notification service or end-to-end encryption. The SQLite file contains message text. Keep it private. Before a public deployment, add HTTPS, abuse controls and database backups.
 
 ## Photos, videos and documents
 
@@ -104,4 +104,4 @@ Select your initial or picture in the inbox toolbar to open **My profile**. Choo
 
 Open a chat, select **Block user** in the toolbar and confirm. Both people retain the chat history and earlier downloads. Neither can send new messages or attachments or see the other's picture while a block is active. Usernames remain searchable. Unblock from the conversation or under **My profile → Blocked users**. If both users blocked each other, both must unblock before messaging resumes.
 
-Back up the database before upgrading. The API adds the avatars and blocks tables and a nullable filename column to attachments automatically. Deploy the API and rebuilt web client together.
+Back up the database before upgrading. The API makes the email column optional while preserving existing accounts. It adds the avatars and blocks tables and a nullable filename column to attachments automatically. Deploy the API and rebuilt web client together.

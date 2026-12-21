@@ -16,15 +16,14 @@ test('accounts, search, private conversations and session revocation',async t=>{
     assert.equal(res.status,status,JSON.stringify(value));
     return value;
   }
-  const signup=(name,email=name+'@example.org',status=200)=>
-    call('signup',null,{name,email,password:'test-pass'},status);
+  const signup=(name,status=200)=>
+    call('signup',null,{name,password:'test-pass'},status);
   const a=(await signup('Alice')).token;
   const b=(await signup('bob')).token;
   const c=(await signup('carol')).token;
-  await signup('alice','other@example.org',409);
-  await signup('dave','alice@example.org',409);
-  await signup('!','bad',400);
-  await call('login',null,{email:'alice@example.org',password:'incorrect'},401);
+  await signup('alice',409);
+  await signup('!',400);
+  await call('login',null,{name:'alice',password:'incorrect'},401);
   await call('people?q=b',null,undefined,401);
   assert.deepEqual(await call('people?q=@B',a),[{name:'bob'}]);
   assert.deepEqual(await call('people?q=a',a),[]);
@@ -41,7 +40,7 @@ test('accounts, search, private conversations and session revocation',async t=>{
   assert.deepEqual(await call('inbox',c),[]);
   await call('logout',a,{});
   await call(chat,a,undefined,401);
-  const again=await call('login',null,{email:'alice@example.org',password:'test-pass'});
+  const again=await call('login',null,{name:' ALICE ',password:'test-pass'});
   assert.deepEqual(await call(chat,again.token),[reply,first]);
 });
 
@@ -53,7 +52,7 @@ test('participant-only media, captions, type and size validation', async t => {
   async function register(name) {
     const result = await fetch(base+'signup',{method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({name,email:name+'@example.org',password:'test-pass'})});
+      body:JSON.stringify({name,password:'test-pass'})});
     return {Authorization:'Bearer '+(await result.json()).token};
   }
   const alice=await register('alice'), bob=await register('bob'), eve=await register('eve');
@@ -120,7 +119,7 @@ test('documents, profile privacy and independent blocks survive restart',async t
     return response;
   }
   async function register(name){
-    return (await (await request('signup','',{name,email:name+'@example.org',password:'password'})).json()).token;
+    return (await (await request('signup','',{name,password:'password'})).json()).token;
   }
   function file(name,data){
     const form=new FormData();
@@ -168,4 +167,42 @@ test('documents, profile privacy and independent blocks survive restart',async t
   await request(media,a,doc);
   await request('avatar/remove',a,{});
   await request(picture,b,undefined,404);
+});
+
+test('upgrade preserves email login and permits multiple username-only accounts', async t => {
+  const {DatabaseSync} = await import('node:sqlite');
+  const {scryptSync} = await import('node:crypto');
+  const {mkdtempSync,rmSync} = await import('node:fs');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(),'ripple-users-'));
+  const path = join(dir,'test.sqlite');
+  const db = new DatabaseSync(path);
+  db.exec('CREATE TABLE users (name TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password BLOB NOT NULL)');
+  const password = 'old-password';
+  db.prepare('INSERT INTO users VALUES(?,?,?,?)').run('alice','alice@example.org','salt',scryptSync(password,'salt',64));
+  db.close();
+  const api = messenger(path).listen(0,'127.0.0.1');
+  await once(api,'listening');
+  t.after(async () => {
+    api.close();
+    await once(api,'close');
+    rmSync(dir,{recursive:true,force:true});
+  });
+  async function auth(route,fields) {
+    const res = await fetch('http://127.0.0.1:'+api.address().port+'/'+route,{
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...fields,password})
+    });
+    assert.equal(res.status,200);
+    return (await res.json()).name;
+  }
+  assert.equal(await auth('login',{email:'alice@example.org'}),'alice');
+  assert.equal(await auth('login',{name:'alice@example.org'}),'alice');
+  assert.equal(await auth('login',{name:'ALICE'}),'alice');
+  assert.equal(await auth('signup',{name:'bob'}),'bob');
+  assert.equal(await auth('signup',{name:'carol'}),'carol');
+  const check = new DatabaseSync(path,{readOnly:true});
+  assert.equal(check.prepare('SELECT count(*) AS n FROM users WHERE email IS NULL').get().n,2);
+  check.close();
 });

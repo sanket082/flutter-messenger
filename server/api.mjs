@@ -100,7 +100,7 @@ export function messenger(file = 'ripple.sqlite') {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
   db.exec([
-    'CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password BLOB NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, email TEXT UNIQUE, salt TEXT NOT NULL, password BLOB NOT NULL)',
     'CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, name TEXT REFERENCES users, expires INTEGER NOT NULL)',
     'CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, sender TEXT REFERENCES users, recipient TEXT REFERENCES users, body TEXT NOT NULL, sent INTEGER NOT NULL)',
     'CREATE TABLE IF NOT EXISTS attachments (message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, mime TEXT NOT NULL, data BLOB NOT NULL)',
@@ -110,6 +110,25 @@ export function messenger(file = 'ripple.sqlite') {
     'CREATE INDEX IF NOT EXISTS incoming ON messages(recipient,sender,id)'
   ].join(';'));
   const sql = query => db.prepare(query);
+  // Older installations required an email. Preserve existing identifiers and
+  // foreign keys while allowing multiple accounts with NULL email.
+  if (sql('PRAGMA table_info(users)').all().some(c => c.name === 'email' && c.notnull)) {
+    db.exec('PRAGMA foreign_keys=OFF');
+    try {
+      db.exec(`BEGIN IMMEDIATE;
+        CREATE TABLE users_new (name TEXT PRIMARY KEY, email TEXT UNIQUE, salt TEXT NOT NULL, password BLOB NOT NULL);
+        INSERT INTO users_new(name,email,salt,password) SELECT name,email,salt,password FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_new RENAME TO users;`);
+      if (sql('PRAGMA foreign_key_check').get()) throw new Error('Invalid account references');
+      db.exec('COMMIT');
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    } finally {
+      db.exec('PRAGMA foreign_keys=ON');
+    }
+  }
   if (!sql('PRAGMA table_info(attachments)').all().some(c => c.name === 'filename')) {
     db.exec('ALTER TABLE attachments ADD COLUMN filename TEXT');
   }
@@ -141,10 +160,7 @@ export function messenger(file = 'ripple.sqlite') {
       limits.set(ip, entry);
       if (++entry.count > 20) fail(429, 'Try again in a minute.');
       const input = await readBody(req);
-      const email = String(input.email ?? '').trim().toLowerCase();
       const password = input.password;
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)
-        fail(400, 'Enter a valid email address.');
       if (typeof password !== 'string' || password.length < 8 || password.length > 128)
         fail(400, 'Use 8–128 characters for your password.');
       let name;
@@ -153,12 +169,16 @@ export function messenger(file = 'ripple.sqlite') {
         if (!/^[a-z0-9_]{3,24}$/.test(name)) fail(400, 'Use 3–24 letters, digits or underscores.');
         const salt = randomBytes(16).toString('hex');
         const hash = await derive(password, salt, 64);
-        if (!sql('INSERT OR IGNORE INTO users VALUES(?,?,?,?)').run(name,email,salt,hash).changes)
-          fail(409, 'Email or username already in use.');
+        if (!sql('INSERT OR IGNORE INTO users(name,salt,password) VALUES(?,?,?)').run(name,salt,hash).changes)
+          fail(409, 'Username already in use.');
       } else {
-        const user = sql('SELECT * FROM users WHERE email=?').get(email);
+        const value = input.name ?? input.email;
+        const login = typeof value === 'string' ? value.trim().toLowerCase() : '';
+        const user = login.includes('@')
+          ? sql('SELECT * FROM users WHERE email=?').get(login)
+          : sql('SELECT * FROM users WHERE name=?').get(login);
         const hash = await derive(password, user?.salt ?? 'unknown', 64);
-        if (!user || !timingSafeEqual(hash,user.password)) fail(401, 'Incorrect email or password.');
+        if (!user || !timingSafeEqual(hash,user.password)) fail(401, 'Incorrect username or password.');
         name = user.name;
       }
       const token = randomBytes(32).toString('hex');

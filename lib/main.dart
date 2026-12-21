@@ -68,7 +68,6 @@ class Access extends StatefulWidget {
 }
 
 class _AccessState extends State<Access> {
-  final email = TextEditingController();
   final password = TextEditingController();
   final username = TextEditingController();
   bool signup = false, busy = false, hidden = true;
@@ -76,7 +75,6 @@ class _AccessState extends State<Access> {
 
   @override
   void dispose() {
-    email.dispose();
     password.dispose();
     username.dispose();
     super.dispose();
@@ -87,8 +85,7 @@ class _AccessState extends State<Access> {
     setState(() { busy = true; error = null; });
     try {
       final result = await widget.api.request(signup ? 'signup' : 'login', {
-        'email': email.text.trim(), 'password': password.text,
-        if (signup) 'name': username.text.trim(),
+        'name': username.text.trim(), 'password': password.text,
       });
       if (!mounted) return;
       widget.api.name = result['name'];
@@ -114,14 +111,13 @@ class _AccessState extends State<Access> {
           Text(signup ? 'Create your account' : 'Welcome back',
               style: Theme.of(context).textTheme.headlineSmall),
           const SizedBox(height: 20),
-          if (signup) ...[
-            TextField(controller: username, autocorrect: false,
-              decoration: const InputDecoration(labelText: 'Username', prefixText: '@',
-                helperText: '3–24 letters, digits or underscores')),
-            const SizedBox(height: 16),
-          ],
-          TextField(controller: email, keyboardType: TextInputType.emailAddress,
-              autocorrect: false, decoration: const InputDecoration(labelText: 'Email')),
+          TextField(controller: username, autocorrect: false,
+            textInputAction: TextInputAction.next,
+            autofillHints: const [AutofillHints.username],
+            decoration: InputDecoration(
+              labelText: signup ? 'Username' : 'Username or email',
+              prefixText: signup ? '@' : null,
+              helperText: signup ? '3–24 letters, digits or underscores' : null)),
           const SizedBox(height: 16),
           TextField(controller: password, obscureText: hidden, autocorrect: false,
             onSubmitted: (_) => submit(),
@@ -137,6 +133,7 @@ class _AccessState extends State<Access> {
             child: Text(busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in')),
           TextButton(onPressed: busy ? null : () => setState(() {
             signup = !signup; error = null; password.clear();
+            if (signup && username.text.contains('@')) username.clear();
           }), child: Text(signup ? 'Already registered? Sign in' : 'New to Ripple? Sign up')),
         ],
       )),

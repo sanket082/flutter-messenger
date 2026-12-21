@@ -15,10 +15,10 @@ void main() {
     await tester.tap(find.text('New to Ripple? Sign up'));
     await tester.pumpAndSettle();
     expect(find.text('Username'), findsOneWidget);
-    expect(find.byType(TextField), findsNWidgets(3));
+    expect(find.byType(TextField), findsNWidgets(2));
     await tester.tap(find.text('Already registered? Sign in'));
     await tester.pumpAndSettle();
-    expect(find.text('Username'), findsNothing);
+    expect(find.text('Username or email'), findsOneWidget);
   });
 
   testWidgets('register, search, send a message and return to inbox', (tester) async {
@@ -27,7 +27,7 @@ void main() {
     final client = MockClient((request) async {
       http.Response ok(Object value) => http.Response(jsonEncode(value), 200);
       if (request.url.path == '/signup') {
-        expect(jsonDecode(request.body)['name'], 'alice');
+        expect(jsonDecode(request.body), {'name':'alice','password':'password'});
         return ok({'name': 'alice', 'token': 'test'});
       }
       expect(request.headers['Authorization'], 'Bearer test');
@@ -61,8 +61,7 @@ void main() {
     await tap('New to Ripple? Sign up');
     final fields = find.byType(TextField);
     await tester.enterText(fields.at(0), 'alice');
-    await tester.enterText(fields.at(1), 'alice@example.org');
-    await tester.enterText(fields.at(2), 'password');
+    await tester.enterText(fields.at(1), 'password');
     await tap('Create account');
     await tester.enterText(fields, 'bo');
     await tester.pump(const Duration(milliseconds: 300));
