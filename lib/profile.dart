@@ -19,13 +19,15 @@ class Avatar extends StatefulWidget {
 }
 
 class _AvatarState extends State<Avatar> {
-  late final photo = widget.version == null ? null : widget.api.avatar(widget.name);
+  late final photo = widget.name.isEmpty || widget.version == null ? null : widget.api.avatar(widget.name);
 
   @override
   Widget build(BuildContext context) => FutureBuilder<Uint8List>(
     future: photo,
     builder: (context, snapshot) {
-      final initial = Text(widget.name[0].toUpperCase());
+      final initial = widget.name.isEmpty
+          ? const Icon(Icons.person_outline)
+          : Text(widget.name[0].toUpperCase());
       return CircleAvatar(radius: widget.radius, child: snapshot.hasData
           ? ClipOval(child: Image.memory(snapshot.data!, fit: BoxFit.cover,
               width: widget.radius * 2, height: widget.radius * 2,
