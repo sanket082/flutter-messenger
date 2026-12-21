@@ -18,6 +18,9 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter analyze
+      - run: mkdir -p build && dart compile js tool/call_probe.dart -o build/probe.js
+      - run: python3 -m pip install playwright==1.55.0
+      - run: python3 tool/check_calls.py
       - run: flutter test
       - run: flutter test --platform chrome test/secure_chat_test.dart
       - run: flutter build web

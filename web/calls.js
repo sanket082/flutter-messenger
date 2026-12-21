@@ -15,9 +15,11 @@
       if (socket?.readyState===WebSocket.OPEN) socket.send(JSON.stringify(obj));
     };
     const toast = message => notify(message);
+    const finished=new Set();
     function end(c, reason, hangup=false) {
       if (!c || c!==current) return;
       current=null;
+      queue=Promise.resolve();
       if (hangup) send({type:'hangup',id:c.id});
       clearInterval(c.tick);
       clearInterval(c.ring);
@@ -67,7 +69,8 @@
           if (c.accepting) return;
           c.accepting=true;
           clearInterval(c.ring);
-          controls(c);
+          c.controls.replaceChildren();
+          button(c,'End call',()=>end(c,null,true),'#bf3145');
           c.status.textContent='Connecting…';
           try {
             c.challenge=randomId();
@@ -138,7 +141,6 @@
         if (!/^[0-9a-f]{32}$/.test(c.challenge)) throw Error();
       } else if (!c.accepting) throw Error();
       if (c!==current) return;
-      controls(c);
       c.status.textContent='Connecting…';
       const pc=c.pc=new RTCPeerConnection({iceServers:m.ice});
       c.pending=[];
@@ -173,6 +175,7 @@
         video:c.kind==='video'?{facingMode:'user',width:{ideal:1280},height:{ideal:720}}:false});
       if (c!==current) {local.getTracks().forEach(t=>t.stop());return;}
       c.local=local;
+      controls(c);
       for (const track of local.getTracks()) pc.addTrack(track,local);
       if (c.kind==='video') {
         c.ui.querySelector('section').hidden=false;
@@ -191,7 +194,7 @@
         const c={id:m.id,kind:m.kind,peer:m.peer,remote:m.publicKey,incoming:true};
         const sent=Number(await signal(c,'invite',{box:m.box}));
         if (!Number.isFinite(sent) || Math.abs(Date.now()-sent)>120000) throw Error();
-        if (stopped || current || !ready) return send({type:'hangup',id:m.id});
+        if (stopped || current || !ready || finished.has(m.id)) return send({type:'hangup',id:m.id});
         current=c; show(c); return;
       }
       const c=current;
@@ -227,6 +230,9 @@
         const m=JSON.parse(e.data);
         // End immediately even when a permission prompt is still waiting.
         if (m.type==='end') {
+          finished.add(m.id);
+          if (finished.size>128) finished.delete(finished.values().next().value);
+          if (!current && m.reason==='missed') toast('Missed call');
           if (current?.id===m.id) end(current,current.incoming && m.reason==='missed'
             ? 'Missed call from @'+current.peer : outcomes[m.reason]);
           return;
