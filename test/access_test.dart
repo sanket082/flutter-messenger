@@ -22,6 +22,7 @@ void main() {
   });
 
   testWidgets('register, search, send a message and return to inbox', (tester) async {
+    int deletions = 0;
     bool blocked = false;
     final sent = <RowData>[];
     final client = MockClient((request) async {
@@ -32,6 +33,14 @@ void main() {
       }
       expect(request.headers['Authorization'], 'Bearer test');
       switch (request.url.path) {
+        case '/account/delete':
+          deletions++;
+          final payload = jsonDecode(request.body);
+          expect(payload['confirm'], true);
+          if (payload['password'] != 'password') {
+            return http.Response(jsonEncode({'error':'Incorrect password.'}),403);
+          }
+          return ok({'deleted':true});
         case '/profile':
           return ok({'blocked': <String>[]});
         case '/block':
@@ -91,6 +100,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Upload picture'), findsOneWidget);
     expect(find.text('Blocked users'), findsOneWidget);
+    await tester.ensureVisible(find.text('Delete account'));
+    await tap('Delete account');
+    await tap('Cancel');
+    expect(deletions, 0);
+    await tap('Delete account');
+    await tester.enterText(find.byType(TextField).last, 'incorrect');
+    await tester.pumpAndSettle();
+    await tap('Delete permanently');
+    expect(find.text('Incorrect password.'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, 'password');
+    await tester.pumpAndSettle();
+    await tap('Delete permanently');
+    expect(deletions, 2);
+    expect(find.text('Sign in'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

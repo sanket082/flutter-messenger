@@ -138,7 +138,83 @@ class _ProfileState extends State<Profile> {
               await widget.api.request('unblock?peer=$name', {});
               blocked.remove(name);
             }), child: const Text('Unblock'))),
+        const Divider(height: 40),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.delete_outline),
+          label: const Text('Delete account'),
+          style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+          onPressed: busy ? null : () async {
+            final deleted = await showDialog<bool>(
+              context: context, barrierDismissible: false,
+              builder: (_) => _DeleteAccount(widget.api),
+            );
+            if (deleted == true && context.mounted) Navigator.pop(context, true);
+          },
+        ),
       ],
     ))),
+  );
+}
+
+class _DeleteAccount extends StatefulWidget {
+  final Api api;
+  const _DeleteAccount(this.api);
+  @override
+  State<_DeleteAccount> createState() => _DeleteAccountState();
+}
+
+class _DeleteAccountState extends State<_DeleteAccount> {
+  final password = TextEditingController();
+  bool busy = false;
+  String? error;
+
+  @override
+  void dispose() {
+    password.dispose();
+    super.dispose();
+  }
+
+  Future<void> remove() async {
+    if (busy || password.text.isEmpty) return;
+    setState(() { busy = true; error = null; });
+    try {
+      await widget.api.request('account/delete', {
+        'password': password.text, 'confirm': true,
+      });
+      if (mounted) Navigator.pop(context, true);
+    } on Problem catch (e) {
+      if (mounted) setState(() {
+        busy = false;
+        password.clear();
+        error = e.message;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !busy,
+    child: AlertDialog(
+      scrollable: true,
+      title: Text('Delete @${widget.api.name}?'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('This permanently deletes your profile and your conversations, including shared files, for both participants. You’ll be signed out everywhere. Your username cannot be reused.'),
+        const SizedBox(height: 12),
+        const Text('This cannot be undone. Copies already downloaded may remain.'),
+        const SizedBox(height: 18),
+        TextField(controller: password, enabled: !busy, obscureText: true,
+          autocorrect: false, enableSuggestions: false,
+          onChanged: (_) => setState(() => error = null),
+          decoration: InputDecoration(labelText: 'Current password', errorText: error, errorMaxLines: 3)),
+      ]),
+      actions: [
+        TextButton(onPressed: busy ? null : () => Navigator.pop(context, false),
+          child: const Text('Cancel')),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error),
+          onPressed: busy || password.text.isEmpty ? null : remove,
+          child: Text(busy ? 'Deleting…' : 'Delete permanently')),
+      ],
+    ),
   );
 }

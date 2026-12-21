@@ -206,3 +206,62 @@ test('upgrade preserves email login and permits multiple username-only accounts'
   assert.equal(check.prepare('SELECT count(*) AS n FROM users WHERE email IS NULL').get().n,2);
   check.close();
 });
+
+test('self-deletion requires password and confirmation and removes only related data', async t => {
+  const {DatabaseSync} = await import('node:sqlite');
+  const {mkdtempSync,rmSync} = await import('node:fs');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(),'ripple-delete-'));
+  const path = join(dir,'test.sqlite');
+  const api = messenger(path).listen(0,'127.0.0.1');
+  await once(api,'listening');
+  t.after(async () => {
+    api.close();
+    await once(api,'close');
+    rmSync(dir,{recursive:true,force:true});
+  });
+  async function call(route,token,body,status=200) {
+    const multipart = body instanceof FormData;
+    const res = await fetch('http://127.0.0.1:'+api.address().port+'/'+route,{
+      method:body?'POST':'GET',
+      headers:{Authorization:'Bearer '+token,...(multipart?{}:{'Content-Type':'application/json'})},
+      body:multipart?body:JSON.stringify(body)
+    });
+    assert.equal(res.status,status,route);
+    return res.json();
+  }
+  const password='test-password';
+  const credentials={name:'alice',password};
+  const a=(await call('signup',null,credentials)).token;
+  const second=(await call('login',null,credentials)).token;
+  const b=(await call('signup',null,{name:'bob',password})).token;
+  const c=(await call('signup',null,{name:'carol',password})).token;
+  const photo=new FormData();
+  photo.append('file',new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGNkYPjPwMDAxMDAwMDAAAALHwEDmIWXfgAAAABJRU5ErkJggg==','base64')]),'pic.png');
+  await call('avatar',a,photo);
+  const attachment=await call('media?peer=bob',a,photo);
+  await call('messages?peer=alice',b,{body:'hello'});
+  await call('messages?peer=carol',b,{body:'keep'});
+  await call('block?peer=alice',c,{});
+  await call('block?peer=bob',a,{});
+  const endpoint='account/delete';
+  await call(endpoint,null,{password,confirm:true},401);
+  await call(endpoint,a,{password},400);
+  await call(endpoint,a,{password:'incorrect',confirm:true},403);
+  assert.equal((await call('messages?peer=alice',b)).length,2);
+  assert.deepEqual(await call(endpoint,a,{name:'bob',password,confirm:true}),{deleted:true});
+  for(const token of [a,second]) await call('profile',token,undefined,401);
+  await call('login',null,credentials,401);
+  await call('signup',null,credentials,409);
+  assert.deepEqual(await call('people?q=alice',b),[]);
+  assert.deepEqual((await call('profile',c)).blocked,[]);
+  await call('media/'+attachment.id,b,undefined,404);
+  assert.equal((await call('messages?peer=carol',b))[0].body,'keep');
+  const db=new DatabaseSync(path,{readOnly:true});
+  for(const table of ['blocks','attachments','avatars']) {
+    assert.equal(db.prepare('SELECT count(*) AS n FROM '+table).get().n,0);
+  }
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+  db.close();
+});

@@ -105,3 +105,9 @@ Select your initial or picture in the inbox toolbar to open **My profile**. Choo
 Open a chat, select **Block user** in the toolbar and confirm. Both people retain the chat history and earlier downloads. Neither can send new messages or attachments or see the other's picture while a block is active. Usernames remain searchable. Unblock from the conversation or under **My profile → Blocked users**. If both users blocked each other, both must unblock before messaging resumes.
 
 Back up the database before upgrading. The API makes the email column optional while preserving existing accounts. It adds the avatars and blocks tables and a nullable filename column to attachments automatically. Deploy the API and rebuilt web client together.
+
+## Delete your account
+
+Open **My profile → Delete account**, enter your current password and select **Delete permanently**. Cancel to keep the account unchanged.
+
+Deletion signs you out on every device. It removes your login, profile picture, blocks and all conversations involving you, including messages and attachments from both participants. Other conversations are unaffected. The server keeps a hash of the retired username to prevent reuse. This action cannot be undone in the app. Existing backups and copies people have downloaded can still contain data.

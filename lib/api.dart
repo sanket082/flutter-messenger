@@ -7,7 +7,8 @@ typedef RowData = Map<String, dynamic>;
 
 class Problem implements Exception {
   final String message;
-  Problem(this.message);
+  final int? status;
+  Problem(this.message, [this.status]);
   @override
   String toString() => message;
 }
@@ -37,7 +38,7 @@ class Api {
       if (response.statusCode == 401 && session.isNotEmpty && session == token) {
         expired?.call();
       }
-      if (response.statusCode != 200) throw Problem(data['error']);
+      if (response.statusCode != 200) throw Problem(data['error'], response.statusCode);
       return data;
     } on Problem {
       rethrow;

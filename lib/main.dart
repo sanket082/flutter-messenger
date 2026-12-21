@@ -170,8 +170,13 @@ class _InboxState extends State<Inbox> {
   Future<void> showProfile() async {
     await loadProfile();
     if (!mounted || profile == null || widget.api.token.isEmpty) return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(
+    final deleted = await Navigator.of(context).push(MaterialPageRoute<bool>(
       builder: (_) => Profile(widget.api, profile!)));
+    if (mounted && deleted == true) {
+      widget.logout();
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Account deleted.')));
+      return;
+    }
     if (mounted && widget.api.token.isNotEmpty) {
       loadProfile();
       load();

@@ -69,12 +69,25 @@ class _ChatState extends State<Chat> {
         error = null;
       });
     } on Problem catch (e) {
-      if (mounted) setState(() => error = e.message);
+      if (!mounted) return;
+      if (e.status == 404) {
+        poll.cancel();
+        setState(() {
+          deleted = true;
+          messages.clear();
+          selected = null;
+          avatar = null;
+          draft.clear();
+        });
+      } else {
+        setState(() => error = e.message);
+      }
     } finally {
       loading = false;
     }
   }
 
+  bool deleted = false;
   bool blocked = false, unavailable = false, changing = false;
   String? avatar;
   int revision = 0;
@@ -157,6 +170,10 @@ class _ChatState extends State<Chat> {
 
   @override
   Widget build(BuildContext context) {
+    if (deleted) {
+      return Scaffold(appBar: AppBar(title: const Text('Conversation closed')),
+        body: const Center(child: Text('This account is no longer available.')));
+    }
     final ids = messages.keys.toList()..sort((a,b) => b.compareTo(a));
     final colors = Theme.of(context).colorScheme;
     return Scaffold(

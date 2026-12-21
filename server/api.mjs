@@ -101,6 +101,7 @@ export function messenger(file = 'ripple.sqlite') {
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
   db.exec([
     'CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, email TEXT UNIQUE, salt TEXT NOT NULL, password BLOB NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS retired_names (digest TEXT PRIMARY KEY)',
     'CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, name TEXT REFERENCES users, expires INTEGER NOT NULL)',
     'CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, sender TEXT REFERENCES users, recipient TEXT REFERENCES users, body TEXT NOT NULL, sent INTEGER NOT NULL)',
     'CREATE TABLE IF NOT EXISTS attachments (message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, mime TEXT NOT NULL, data BLOB NOT NULL)',
@@ -169,7 +170,8 @@ export function messenger(file = 'ripple.sqlite') {
         if (!/^[a-z0-9_]{3,24}$/.test(name)) fail(400, 'Use 3–24 letters, digits or underscores.');
         const salt = randomBytes(16).toString('hex');
         const hash = await derive(password, salt, 64);
-        if (!sql('INSERT OR IGNORE INTO users(name,salt,password) VALUES(?,?,?)').run(name,salt,hash).changes)
+        if (sql('SELECT 1 FROM retired_names WHERE digest=?').get(digest(name)) ||
+            !sql('INSERT OR IGNORE INTO users(name,salt,password) VALUES(?,?,?)').run(name,salt,hash).changes)
           fail(409, 'Username already in use.');
       } else {
         const value = input.name ?? input.email;
@@ -178,7 +180,7 @@ export function messenger(file = 'ripple.sqlite') {
           ? sql('SELECT * FROM users WHERE email=?').get(login)
           : sql('SELECT * FROM users WHERE name=?').get(login);
         const hash = await derive(password, user?.salt ?? 'unknown', 64);
-        if (!user || !timingSafeEqual(hash,user.password)) fail(401, 'Incorrect username or password.');
+        if (!user || !timingSafeEqual(hash,user.password) || !sql('SELECT 1 FROM users WHERE name=?').get(user.name)) fail(401, 'Incorrect username or password.');
         name = user.name;
       }
       const token = randomBytes(32).toString('hex');
@@ -189,6 +191,40 @@ export function messenger(file = 'ripple.sqlite') {
     const key = digest(/^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization)?.[1] ?? '');
     const me = sql('SELECT name FROM sessions WHERE key=? AND expires>?').get(key,Date.now())?.name;
     if (!me) fail(401, 'Please sign in again.');
+    if (path === 'POST /account/delete') {
+      const {password, confirm} = await readBody(req);
+      if (confirm !== true || typeof password !== 'string' || !password || password.length > 128)
+        fail(400, 'Enter your current password and confirm deletion.');
+      const now = Date.now();
+      const id = 'delete:' + me;
+      const prior = limits.get(id);
+      const entry = prior && prior.until > now ? prior : {count:0, until:now+60000};
+      limits.set(id,entry);
+      if (++entry.count > 5) fail(429,'Try again in a minute.');
+      const user = sql('SELECT salt,password FROM users WHERE name=?').get(me);
+      if (!user) fail(401,'Please sign in again.');
+      const hash = await derive(password,user.salt,64);
+      if (!timingSafeEqual(hash,user.password)) fail(403,'Incorrect password.');
+      // Use only the authenticated account. Check the session again after scrypt.
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (!sql('SELECT 1 FROM sessions WHERE key=? AND name=? AND expires>?').get(key,me,Date.now()))
+          fail(401,'Please sign in again.');
+        sql('INSERT INTO retired_names VALUES(?)').run(digest(me));
+        sql('DELETE FROM sessions WHERE name=?').run(me);
+        sql('DELETE FROM blocks WHERE owner=? OR peer=?').run(me,me);
+        sql('DELETE FROM avatars WHERE owner=?').run(me);
+        // The attachments foreign key cascades on message deletion.
+        sql('DELETE FROM messages WHERE sender=? OR recipient=?').run(me,me);
+        sql('DELETE FROM users WHERE name=?').run(me);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      limits.delete(id);
+      return {deleted:true};
+    }
     if (path === 'POST /logout') {
       sql('DELETE FROM sessions WHERE key=?').run(key);
       return {};
