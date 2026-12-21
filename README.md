@@ -18,6 +18,39 @@ New texts, captions, filenames and file contents are encrypted in the sending br
 - The client uses the Dart cryptography package. It derives a conversation key with X25519 and HKDF-SHA256 and uses AES-256-GCM with random 96-bit nonces and sender/recipient context. Each attachment has a separate random key inside its encrypted message. Browser key backups use PBKDF2-HMAC-SHA256 (600,000 iterations, random salt) and AES-256-GCM.
 - Static keys do not provide forward secrecy. A compromised private key can expose earlier conversations. There is no replay protection against a malicious relay, and first contact requires independent verification. A compromised browser or host serving modified web code can access plaintext. This implementation has not received an independent security audit.
 
+## Voice and video calls
+
+After pulling the update, run `npm.cmd ci --ignore-scripts` on Windows or `npm ci --ignore-scripts` on Linux/macOS from the project root. Restart the API and reload the updated Flutter web app on both sides. Do not clear site data without backing up your chat key.
+
+1. Sign in on two devices or browser profiles with different accounts. Both users must have their chat keys unlocked. Open a conversation and select the phone or video camera in its toolbar.
+2. The recipient can accept or decline from any screen while the web app is open. A ringtone plays if the browser allows it. The app requests permission to use the microphone and, for video, the camera only after acceptance. Use HTTPS or localhost.
+3. During the call, mute or unmute, turn the camera off or on, switch cameras if available, or hang up. Use **Play sound** if the browser blocked autoplay. Switching cameras requires a second accessible camera.
+4. Open **Calls** in the inbox toolbar for the 100 most recent calls and their durations. Select an entry to open its chat. A badge counts unseen missed calls, including calls received offline. No push notifications or background ringing when the web app is closed.
+5. Blocking prevents calls in both directions. A call rings for 30 seconds. Each user can participate in one call at a time. Signing out of the calling tab, losing the signaling connection or deleting an account ends the call. Deletion also removes associated call records.
+
+### Network setup
+
+Signaling uses a WebSocket at `/calls/socket` under the API URL. For example, `https://chat.example.com/api` needs WebSocket upgrades forwarded from `/api/calls/socket` to `/calls/socket`. Use the same API process and port 8787. Set `WEB_ORIGIN` to the exact website origin with no trailing slash. The call registry lives in one Node.js process.
+
+Local tests use direct WebRTC connections. For callers on different networks, configure your own STUN and TURN service. TURN relays media when direct connections fail. An HTTPS reverse proxy for the app does not provide TURN. Set these environment variables on the **API server only**. Example for PowerShell with Coturn shared-secret authentication:
+
+```powershell
+$env:STUN_URL = "stun:turn.example.com:3478"
+$env:TURN_URLS = "turn:turn.example.com:3478?transport=udp,turns:turn.example.com:5349?transport=tcp"
+$env:TURN_SECRET = "replace-with-your-coturn-shared-secret"
+node .\server\api.mjs
+```
+
+Use a private service environment file in production. The API issues temporary TURN credentials on acceptance. Keep the shared secret out of Git and the Flutter build. The relay must be reachable on its configured ports. Android Emulator users can reverse ports 7357 and 8787 with ADB to load the app and signaling, but the WebRTC media path still needs direct connectivity or a reachable TURN server.
+
+### Privacy and verification
+
+The browser handles WebRTC media encryption. Ripple authenticates and encrypts invitations, acceptance challenges, session descriptions including DTLS fingerprints, and ICE candidates using the pinned chat keys. Compare the safety number using the lock icon before making sensitive calls. The API sees call participants, type, status and timing. SQLite stores call metadata only. Ripple does not record audio or video. Direct connections can expose network addresses to the other participant.
+
+### Browser test
+
+CI compiles a test-only Dart entry point and uses two Chrome profiles with simulated devices. It verifies connected peer connections, received audio, decoded video, mute, camera toggling, track cleanup, decline and history. The test requires Chrome, Python with Playwright and a free local port 7357. It runs against an in-memory database.
+
 ## Run locally
 
 ### Windows (PowerShell)
@@ -41,6 +74,7 @@ If PowerShell cannot find a command, check your `Path` and reopen PowerShell. If
 Set-Location $HOME
 git clone https://github.com/sanket082/flutter-messenger.git
 Set-Location "$HOME\flutter-messenger"
+npm.cmd ci --ignore-scripts
 node .\server\api.mjs
 ```
 
@@ -66,6 +100,7 @@ From a terminal on macOS or Linux run
 ```sh
 git clone https://github.com/sanket082/flutter-messenger.git
 cd flutter-messenger
+npm ci --ignore-scripts
 node server/api.mjs
 ```
 
@@ -83,7 +118,7 @@ Open http://localhost:7357 in a second tab. Select **New to Ripple? Sign up** in
 ## How it works
 
 - Usernames are case-insensitive and use 3–24 ASCII letters, digits or underscores. Prefix search returns up to 25 other users. Sign in with your username and password. Existing accounts can also sign in with their original email address. New accounts do not store an email address.
-- The API stores accounts, messages and session records in `ripple.sqlite` in the current working directory. No npm packages, API keys or cloud project are required.
+- The API stores accounts, messages and session records in `ripple.sqlite` in the current working directory. Install the WebSocket dependency with npm ci. Local calls need no cloud project.
 - Open chats poll every two seconds. The inbox polls every three seconds when search is empty. History loads in pages of 50.
 - Passwords use salted scrypt hashes. The client keeps its bearer token in memory, so reloading requires signing in again. Sessions expire after 24 hours. Sign out revokes the current session when the API is reachable.
 - The server listens on 127.0.0.1:8787. To use different endpoints set the server's `WEB_ORIGIN` environment variable to the exact Flutter web origin and pass `--dart-define=API_URL=https://your-api.example.org` to Flutter, without a trailing slash.
@@ -91,7 +126,7 @@ Open http://localhost:7357 in a second tab. Select **New to Ripple? Sign up** in
 ## Checks
 
 ```sh
-node --test server/*.test.mjs
+npm test
 flutter analyze
 flutter test
 flutter build web
@@ -138,6 +173,6 @@ node -e "const db=new (require('node:sqlite').DatabaseSync)('ripple.sqlite',{rea
 node -e "const {DatabaseSync,backup}=require('node:sqlite'); const db=new DatabaseSync('ripple.sqlite',{readOnly:true}); const file='ripple.sqlite.backup-'+Date.now(); backup(db,file).then(()=>console.log('Saved',file)).finally(()=>db.close())"
 ```
 
-After the backup succeeds, run `git pull --ff-only` and `node .\server\api.mjs`. Keep the backup private. Do not remove the database, WAL or SHM files.
+After the backup succeeds, run `git pull --ff-only`, `npm.cmd ci --ignore-scripts` and `node .\server\api.mjs`. Keep the backup private. Do not remove the database, WAL or SHM files.
 
 The legacy upgrade moves records with missing parents into private SQLite tables named `recovery_sessions`, `recovery_messages`, `recovery_attachments`, `recovery_blocks`, `recovery_avatars` or `recovery_identities` as needed. This includes files belonging to a disconnected message. Recovery records are hidden from the app. Account deletion also clears matching recovery records and the files linked to those recovered messages. Files with no parent message cannot be attributed to a user by ID alone and require separate review. The startup log lists counts only. If an unexpected relationship is broken or an archive name is already occupied, the transaction rolls back instead of overwriting anything.
