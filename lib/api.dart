@@ -1,3 +1,4 @@
+import 'secure_chat.dart';
 import 'dart:typed_data';
 import 'dart:async';
 import 'dart:convert';
@@ -21,6 +22,35 @@ class Api {
   String name = '';
   String token = '';
   void Function()? expired;
+  Identity? identity;
+  String? expectedKey;
+  String? lockReason;
+
+  Future<void> unlock(String password, {String? backup}) async {
+    final account = name;
+    final session = token;
+    final expected = expectedKey;
+    try {
+      final local = await Identity.unlock(account,password,
+          backup: backup ?? Identity.saved(account), expected: expected);
+      if (session != token) return;
+      local.save();
+      if (expected == null) {
+        final result = await request('keys', {'publicKey':local.publicKey});
+        if (result['publicKey'] != local.publicKey) throw Problem('Key registration failed.');
+      }
+      if (session != token) return;
+      expectedKey = local.publicKey;
+      identity = local;
+      lockReason = null;
+    } catch (e) {
+      if (session != token) return;
+      identity = null;
+      lockReason = e is KeyProblem ? e.message :
+          'Could not unlock chats. Check your password, backup and browser storage.';
+    }
+  }
+
 
   Future<dynamic> request(String path, [RowData? body]) async {
     final uri = Uri.parse('$base/$path');
@@ -71,12 +101,22 @@ class Api {
     }
   }
 
-  Future<RowData> upload(String peer, Uint8List bytes, String caption, String filename) async {
+  Future<RowData> _upload(String peer, Uint8List bytes, String caption) async {
     final request = http.MultipartRequest('POST', Uri.parse('$base/media?peer=$peer'))
       ..fields['body'] = caption
-      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
+      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: 'sealed.bin'));
     final response = await _transfer(request);
     return jsonDecode(utf8.decode(response.bodyBytes)) as RowData;
+  }
+
+  Future<RowData> send(Conversation chat, String text, {Uint8List? data, String? filename}) async {
+    final session = token;
+    final sealed = await chat.encrypt(text, data:data, filename:filename);
+    if (session.isEmpty || session != token || name != chat.me) throw Problem('Sign in again.');
+    final RowData wire = sealed.file == null
+        ? await request('messages?peer='+chat.peer, {'body':sealed.body})
+        : await _upload(chat.peer,sealed.file!,sealed.body);
+    return chat.decrypt(wire);
   }
 
   Future<Uint8List> avatar(String name) async {
@@ -91,8 +131,14 @@ class Api {
     return jsonDecode(utf8.decode(response.bodyBytes))['avatar'] as String;
   }
 
-  Future<Uint8List> download(int id) async {
+  Future<Uint8List> download(RowData message) async {
+    final int id = message['id'];
     final response = await _transfer(http.Request('GET', Uri.parse('$base/media/$id')));
-    return response.bodyBytes;
+    if (message['encrypted'] == 0) return response.bodyBytes;
+    try {
+      return await message['openFile'](response.bodyBytes);
+    } catch (_) {
+      throw Problem('Attachment authentication failed.');
+    }
   }
 }

@@ -41,14 +41,14 @@ class _AttachmentState extends State<Attachment> {
   @override
   void initState() {
     super.initState();
-    if (!video && filename == null) image = widget.api.download(widget.message['id']);
+    if (!video && filename == null) image = widget.api.download(widget.message);
   }
 
   Future<void> view([Uint8List? bytes]) async {
     if (opening) return;
     setState(() => opening = true);
     try {
-      final data = bytes ?? await widget.api.download(widget.message['id']);
+      final data = bytes ?? await widget.api.download(widget.message);
       if (!mounted) return;
       if (filename != null) {
         saveDocument(data, filename!);
@@ -93,7 +93,7 @@ class _AttachmentState extends State<Attachment> {
     return FutureBuilder<Uint8List>(future: image, builder: (context, snapshot) {
       if (snapshot.hasError) {
         return FilledButton.tonal(onPressed: () => setState(() {
-          image = widget.api.download(widget.message['id']);
+          image = widget.api.download(widget.message);
         }), child: const Text('Retry image'));
       }
       if (!snapshot.hasData) return const LinearProgressIndicator();

@@ -1,3 +1,13 @@
+import {randomBytes} from 'node:crypto';
+// Opaque wire fixtures. Flutter tests exercise the actual encryption.
+const publicKey = () => randomBytes(32).toString('base64');
+const sealed = () => 'e1.'+randomBytes(100).toString('base64');
+function packet(){
+  const form = new FormData();
+  form.append('body',sealed());
+  form.append('file',new Blob([randomBytes(90)]),'sealed.bin');
+  return form;
+}
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
@@ -21,6 +31,12 @@ test('accounts, search, private conversations and session revocation',async t=>{
   const a=(await signup('Alice')).token;
   const b=(await signup('bob')).token;
   const c=(await signup('carol')).token;
+  await call('messages?peer=bob',a,{body:sealed()},409);
+  const original=publicKey();
+  await call('keys',a,{publicKey:original});
+  await call('keys',a,{publicKey:publicKey()},409);
+  await call('keys',b,{publicKey:publicKey()});
+  assert.equal((await call('messages?peer=alice&details=1',b)).publicKey,original);
   await signup('alice',409);
   await signup('!',400);
   await call('login',null,{name:'alice',password:'incorrect'},401);
@@ -30,9 +46,9 @@ test('accounts, search, private conversations and session revocation',async t=>{
   const chat='messages?peer=bob';
   await call(chat,a,{body:'  '},400);
   await call('messages?peer=alice',a,{body:'self'},404);
-  const first=await call(chat,a,{body:'hello',sender:'carol'});
+  const first=await call(chat,a,{body:sealed(),sender:'carol'});
   assert.equal(first.sender,'alice');
-  const reply=await call('messages?peer=alice',b,{body:'hey'});
+  const reply=await call('messages?peer=alice',b,{body:sealed()});
   assert.deepEqual(await call(chat,a),[reply,first]);
   assert.deepEqual(await call(chat+'&before='+reply.id,a),[first]);
   assert.equal((await call('inbox',b))[0].name,'alice');
@@ -56,20 +72,22 @@ test('participant-only media, captions, type and size validation', async t => {
     return {Authorization:'Bearer '+(await result.json()).token};
   }
   const alice=await register('alice'), bob=await register('bob'), eve=await register('eve');
+  for (const headers of [alice,bob]) {
+    const r=await fetch(base+'keys',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({publicKey:publicKey()})});
+    assert.equal(r.status,200);
+  }
   function upload(data,headers=alice,caption='') {
     const form=new FormData();
     form.append('body',caption);
-    form.append('file',new Blob([data]),'example.png');
+    form.append('file',new Blob([data]),'sealed.bin');
     return fetch(base+'media?peer=bob',{method:'POST',headers,body:form});
   }
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
-  // Five-frame blue WebM, generated with FFmpeg.
-  const video = Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJdEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggJH7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAaQAAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WICwznpzDL8RacgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QCYloA4JCwgSC6gSCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WICwznpzDL8RZnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjIwMDAwMDAwMAAfQ7Z1QJ7ngQCjvYEAAIDQAgCdASogACAAAEcIhYWIhYSIAgICdaoD+AIIIQg9AP7/TRL//FhX8WFfxYV/8WFf/PzO7cX85gCjlYEAKACxAQAFEKwAGAAYWC/0AAhwAKOVgQBQALEBAAUQrAAYABhYL/QACHAAo5WBAHgAsQEABRCsABgAGFgv9AAIcACjlYEAoACxAQAFEKwAGAAYWC/0AAhwABxTu2uRu4+zgQC3iveBAfGCAaPwgQM=','base64');
-  assert.equal((await upload(png,{})).status,401);
+  assert.equal((await upload('plain text',{})).status,401);
   assert.equal((await upload('plain text')).status,415);
-  assert.equal((await upload(Buffer.concat([png,Buffer.alloc(8*1024*1024)]))).status,413);
-  assert.equal((await upload(png,alice,'x'.repeat(2001))).status,400);
-  for (const [data,mime,caption] of [[png,'image/png','a photo'],[video,'video/webm','']]) {
+  assert.equal((await upload(randomBytes(100),alice,'plain caption')).status,400);
+  assert.equal((await upload(Buffer.alloc(25*1024*1024+29),alice,sealed())).status,413);
+  for (const data of [randomBytes(100),randomBytes(1000)]) {
+    const caption=sealed(), mime='application/octet-stream';
     const response=await upload(data,alice,caption);
     assert.equal(response.status,200);
     const message=await response.json();
@@ -129,7 +147,8 @@ test('documents, profile privacy and independent blocks survive restart',async t
   }
   const a=await register('alice'), b=await register('bob'), c=await register('carol');
   const image=file('pic.png',Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGNkYPjPwMDAxMDAwMDAAAALHwEDmIWXfgAAAABJRU5ErkJggg==','base64'));
-  const doc=file('hello.txt','Hello world');
+  for (const token of [a,b]) await request('keys',token,{publicKey:publicKey()});
+  const doc=packet();
   const media='media?peer=bob';
   await request('avatar',a,doc,415);
   await request('avatar',a,image);
@@ -139,11 +158,11 @@ test('documents, profile privacy and independent blocks survive restart',async t
   await request(media,a,file('fake.pdf','text'),415);
   await request(media,a,file('run.exe','text'),415);
   const message=await (await request(media,a,doc)).json();
-  assert.equal(message.filename,'hello.txt');
+  assert.equal(message.filename,null);
   const url='media/'+message.id;
   const download=await request(url,b);
-  assert.match(download.headers.get('content-disposition'),/^attachment/);
-  assert.equal(await download.text(),'Hello world');
+  assert.equal(download.headers.get('content-type'),'application/octet-stream');
+  assert.deepEqual(await download.arrayBuffer(),await doc.get('file').arrayBuffer());
   await request(url,c,undefined,404);
   await request('block?peer=alice',a,{},404);
   await request('block?peer=bob',a,{});
@@ -158,7 +177,7 @@ test('documents, profile privacy and independent blocks survive restart',async t
   await request('messages?peer=bob',a,{body:'test'},403);
   const chat=await (await request('messages?peer=alice&details=1',b)).json();
   assert.equal(chat.unavailable,true);
-  assert.equal(chat.messages[0].filename,'hello.txt');
+  assert.equal(chat.messages[0].encrypted,1);
   await request(url,b);
   await request('block?peer=alice',b,{});
   await request('unblock?peer=bob',a,{});
@@ -240,9 +259,11 @@ test('self-deletion requires password and confirmation and removes only related 
   const photo=new FormData();
   photo.append('file',new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGNkYPjPwMDAxMDAwMDAAAALHwEDmIWXfgAAAABJRU5ErkJggg==','base64')]),'pic.png');
   await call('avatar',a,photo);
-  const attachment=await call('media?peer=bob',a,photo);
-  await call('messages?peer=alice',b,{body:'hello'});
-  await call('messages?peer=carol',b,{body:'keep'});
+  for (const token of [a,b,c]) await call('keys',token,{publicKey:publicKey()});
+  const attachment=await call('media?peer=bob',a,packet());
+  await call('messages?peer=alice',b,{body:sealed()});
+  const kept=sealed();
+  await call('messages?peer=carol',b,{body:kept});
   await call('block?peer=alice',c,{});
   await call('block?peer=bob',a,{});
   const endpoint='account/delete';
@@ -257,7 +278,7 @@ test('self-deletion requires password and confirmation and removes only related 
   assert.deepEqual(await call('people?q=alice',b),[]);
   assert.deepEqual((await call('profile',c)).blocked,[]);
   await call('media/'+attachment.id,b,undefined,404);
-  assert.equal((await call('messages?peer=carol',b))[0].body,'keep');
+  assert.equal((await call('messages?peer=carol',b))[0].body,kept);
   const db=new DatabaseSync(path,{readOnly:true});
   for(const table of ['blocks','attachments','avatars']) {
     assert.equal(db.prepare('SELECT count(*) AS n FROM '+table).get().n,0);

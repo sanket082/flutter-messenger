@@ -8,6 +8,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ripple_chat/main.dart';
 
+import 'package:ripple_chat/secure_chat.dart';
+
+class _WidgetApi extends Api {
+  _WidgetApi({required super.client});
+  @override
+  Future<void> unlock(String password, {String? backup}) async {
+    identity = await Identity.unlock(name,password,iterations:10);
+  }
+}
+
 void main() {
   testWidgets('switch between login and registration', (tester) async {
     await tester.pumpWidget(const Ripple());
@@ -22,6 +32,7 @@ void main() {
   });
 
   testWidgets('register, search, send a message and return to inbox', (tester) async {
+    final bob = await Identity.unlock('bob','test-password',iterations:10);
     int deletions = 0;
     bool blocked = false;
     final sent = <RowData>[];
@@ -54,15 +65,15 @@ void main() {
           return ok([{'name': 'bob'}]);
         case '/messages':
           expect(request.url.queryParameters['peer'], 'bob');
-          if (request.method == 'GET') return ok({'messages':sent, 'blocked':blocked, 'unavailable':blocked});
-          sent.add({'id': 1, 'body': jsonDecode(request.body)['body'],
+          if (request.method == 'GET') return ok({'messages':sent, 'publicKey':bob.publicKey, 'blocked':blocked, 'unavailable':blocked});
+          sent.add({'id': 1, 'encrypted':1, 'body': jsonDecode(request.body)['body'],
             'sender': 'alice', 'sent': DateTime.now().millisecondsSinceEpoch});
           return ok(sent.single);
         default:
           throw StateError(request.url.path);
       }
     });
-    await tester.pumpWidget(Ripple(api: Api(client: client)));
+    await tester.pumpWidget(Ripple(api: _WidgetApi(client: client)));
     Future<void> tap(String label) async {
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
@@ -79,7 +90,8 @@ void main() {
     await tester.enterText(fields, 'Hello Bob');
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
-    expect(sent.single['body'], 'Hello Bob');
+    expect(sent.single['body'], startsWith('e1.'));
+    expect(sent.single['body'], isNot(contains('Hello Bob')));
     expect(find.byType(SelectableText), findsOneWidget);
     expect(find.byTooltip('Attach image, video or document'), findsOneWidget);
     await tester.tap(find.byTooltip('Block user'));
@@ -95,7 +107,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
-    expect(find.text('Hello Bob'), findsOneWidget);
+    expect(find.text('Encrypted message'), findsOneWidget);
     await tester.tap(find.byTooltip('My profile'));
     await tester.pumpAndSettle();
     expect(find.text('Upload picture'), findsOneWidget);

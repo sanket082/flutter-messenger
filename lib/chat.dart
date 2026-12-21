@@ -1,3 +1,4 @@
+import 'secure_chat.dart';
 import 'profile.dart';
 import 'dart:async';
 // Keep the Material import compatible with Flutter releases before 3.47.
@@ -30,6 +31,50 @@ class _ChatState extends State<Chat> {
   late final Timer poll;
   bool loading = false, ready = false, more = false, sending = false;
   String? error;
+  Conversation? secure;
+  String? keyError;
+
+  Future<void> connect(String? remote) async {
+    if (secure != null && secure!.remote == remote) return;
+    secure = null;
+    final local = widget.api.identity;
+    if (local == null) {
+      keyError = 'Restore your key in My profile to use encrypted chat.';
+    } else if (remote == null) {
+      keyError = 'Waiting for this contact to sign in with the updated app.';
+    } else {
+      try {
+        secure = await local.connect(widget.peer,remote);
+        keyError = null;
+      } catch (_) {
+        keyError = 'Cannot verify the contact key. Sending disabled.';
+      }
+    }
+  }
+
+  Future<RowData> decode(RowData wire) async {
+    if (wire['encrypted'] == 0) return wire;
+    try {
+      return await secure!.decrypt(wire);
+    } catch (_) {
+      return {...wire, 'body':'Cannot authenticate or decrypt this message.',
+        'mime':null, 'invalid':true};
+    }
+  }
+
+  void showSafety() {
+    final code = secure!.safety;
+    showDialog<void>(context: context, builder: (context) => AlertDialog(
+      title: const Text('Verify encryption'),
+      content: Column(mainAxisSize:MainAxisSize.min, children:[
+        const Text('Compare this safety number in person or over a trusted call. If it differs, stop sending.'),
+        const SizedBox(height: 14),
+        SelectableText([for (int i=0;i<code.length;i+=8) code.substring(i,i+8)].join(' ')),
+      ]),
+      actions:[TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+    ));
+  }
+
   String get path => 'messages?peer=' + widget.peer;
 
   @override
@@ -52,9 +97,13 @@ class _ChatState extends State<Chat> {
         final RowData result = await widget.api.request(
           cursor == null ? '$path&details=1' : '$path&details=1&before=$cursor');
         if (!mounted) return;
+        await connect(result['publicKey']);
+        if (!mounted) return;
         if (revision == started) setState(() => applyStatus(result));
         final batch = (result['messages'] as List).cast<RowData>();
-        page.addAll(batch);
+        for (final wire in batch) {
+          if (!messages.containsKey(wire['id'])) page.add(await decode(wire));
+        }
         if (previous.isEmpty || batch.length < 50 ||
             batch.any((m) => previous.contains(m['id']))) break;
         cursor = batch.last['id'];
@@ -142,9 +191,10 @@ class _ChatState extends State<Chat> {
     if (unavailable || changing || sending || (text.isEmpty && file == null)) return;
     setState(() => sending = true);
     try {
-      final RowData message = file == null
-          ? await widget.api.request(path, {'body': text})
-          : await widget.api.upload(widget.peer, await file.readAsBytes(), text, file.name);
+      final chat = secure;
+      if (chat == null) throw Problem('Encrypted chat unavailable.');
+      final message = await widget.api.send(chat, text,
+          data: await file?.readAsBytes(), filename: file?.name);
       if (!mounted) return;
       draft.clear();
       selected = null;
@@ -182,11 +232,15 @@ class _ChatState extends State<Chat> {
         const SizedBox(width: 10),
         Expanded(child: Text('@'+widget.peer, overflow: TextOverflow.ellipsis)),
       ]), actions: [
+        if (secure != null)
+          IconButton(tooltip: 'Verify encryption', onPressed: showSafety,
+            icon: const Icon(Icons.lock_outline)),
         IconButton(tooltip: blocked ? 'Unblock user' : 'Block user',
           icon: Icon(blocked ? Icons.lock_open : Icons.block),
           onPressed: changing || sending || !ready ? null : toggleBlock),
       ]),
       body: SafeArea(child: Center(child: SizedBox(width: 720, child: Column(children: [
+        if (keyError != null) Padding(padding: const EdgeInsets.all(12), child: Text(keyError!)),
         if (error != null) TextButton(onPressed: () => refresh(), child: Text('$error Retry')),
         Expanded(child: ids.isEmpty
           ? Center(child: ready ? const Text('Say hello!') :
@@ -217,14 +271,14 @@ class _ChatState extends State<Chat> {
                       if (m['body'] != '')
                         SelectableText(m['body'],style: TextStyle(color: ink,fontSize: 16)),
                       const SizedBox(height: 4),
-                      Text(stamp(context,m['sent']),style: TextStyle(color: ink,fontSize: 11)),
+                      Text((m['encrypted'] == 0 ? 'Unencrypted · ' : m['invalid'] == true ? 'Unverified · ' : 'Encrypted · ') + stamp(context,m['sent']),style: TextStyle(color: ink,fontSize: 11)),
                     ])));
               })),
         if (unavailable)
           ListTile(title: Text(blocked ? 'You blocked this user.' : 'Messaging is unavailable.'),
             trailing: blocked ? TextButton(onPressed: changing ? null : toggleBlock,
               child: const Text('Unblock')) : null)
-        else if (ready) ...[
+        else if (ready && secure != null) ...[
         if (selected != null) ...[
           if (sending) const LinearProgressIndicator(),
           ListTile(

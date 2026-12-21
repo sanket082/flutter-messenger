@@ -91,6 +91,30 @@ class _ProfileState extends State<Profile> {
     }
   }
 
+  Future<void> chatKey() async {
+    final key = widget.api.identity;
+    if (key != null) {
+      await showDialog<void>(context:context, builder:(context)=>AlertDialog(
+        scrollable:true,
+        title:const Text('Back up chat key'),
+        content:Column(mainAxisSize:MainAxisSize.min, children:[
+          const Text('Save this password-protected backup in a password manager. Never send it in chat. On a new browser, sign in and restore it under My profile.'),
+          const SizedBox(height:12),
+          SelectableText(key.backup),
+          const SizedBox(height:12),
+          const Text('If you lose this backup and your browser data, Ripple cannot recover your encrypted chats.'),
+        ]),
+        actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Close'))],
+      ));
+      return;
+    }
+    final credentials = await showDialog<(String,String)>(
+      context:context,builder:(_)=>_RestoreKey(widget.api.expectedKey != null));
+    if (credentials == null || !mounted) return;
+    await widget.api.unlock(credentials.$1,backup:credentials.$2.isEmpty ? null : credentials.$2);
+    if (mounted && widget.api.identity == null) throw Problem(widget.api.lockReason ?? 'Could not restore key.');
+  }
+
   Future<void> pick() async {
     const images = XTypeGroup(label: 'Picture', extensions: ['jpg','jpeg','png','webp']);
     final file = await openFile(acceptedTypeGroups: [images]);
@@ -132,6 +156,13 @@ class _ProfileState extends State<Profile> {
           }), child: const Text('Remove picture')),
         if (busy) const LinearProgressIndicator(),
         const SizedBox(height: 24),
+        ListTile(
+          leading:const Icon(Icons.key),
+          title:Text(widget.api.identity == null ? 'Restore chat key' : 'Back up chat key'),
+          subtitle:Text(widget.api.lockReason ?? 'Required to read messages in another browser.'),
+          onTap:busy ? null : () => change(chatKey),
+        ),
+        const Divider(),
         Text('Blocked users', style: Theme.of(context).textTheme.titleMedium),
         if (blocked.isEmpty) const Text('You haven’t blocked anyone.'),
         for (final name in blocked)
@@ -218,5 +249,44 @@ class _DeleteAccountState extends State<_DeleteAccount> {
           child: Text(busy ? 'Deleting…' : 'Delete permanently')),
       ],
     ),
+  );
+}
+
+class _RestoreKey extends StatefulWidget {
+  final bool requiredBackup;
+  const _RestoreKey(this.requiredBackup);
+  @override
+  State<_RestoreKey> createState() => _RestoreKeyState();
+}
+
+class _RestoreKeyState extends State<_RestoreKey> {
+  final password = TextEditingController();
+  final backup = TextEditingController();
+  @override
+  void dispose() {
+    password.dispose();
+    backup.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable:true,
+    title:const Text('Restore chat key'),
+    content:Column(mainAxisSize:MainAxisSize.min, children:[
+      const Text('Copy your key from My profile on the original browser. It is unlocked locally.'),
+      const SizedBox(height:12),
+      TextField(controller:backup, autocorrect:false, enableSuggestions:false, obscureText:true,
+        onChanged:(_)=>setState((){}),
+        decoration:const InputDecoration(labelText:'Key backup')),
+      const SizedBox(height:12),
+      TextField(controller:password, obscureText:true, onChanged:(_)=>setState((){}),
+        decoration:const InputDecoration(labelText:'Account password')),
+    ]),
+    actions:[
+      TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancel')),
+      FilledButton(onPressed:password.text.isEmpty || (widget.requiredBackup && backup.text.trim().isEmpty)
+        ? null : ()=>Navigator.pop(context,(password.text,backup.text.trim())),child:const Text('Restore')),
+    ],
   );
 }

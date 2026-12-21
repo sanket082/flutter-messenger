@@ -1,3 +1,4 @@
+import 'secure_chat.dart';
 import 'profile.dart';
 import 'dart:async';
 // Keep the Material import compatible with Flutter releases before 3.47.
@@ -28,6 +29,9 @@ class _RippleState extends State<Ripple> {
   void clear() {
     nav.currentState?.popUntil((r) => r.isFirst);
     setState(() {
+      api.identity = null;
+      api.expectedKey = null;
+      api.lockReason = null;
       api.token = '';
       api.name = '';
     });
@@ -90,7 +94,12 @@ class _AccessState extends State<Access> {
       if (!mounted) return;
       widget.api.name = result['name'];
       widget.api.token = result['token'];
-      widget.done();
+      widget.api.expectedKey = result['publicKey'];
+      await widget.api.unlock(password.text);
+      if (mounted) {
+        setState(() => busy = false);
+        widget.done();
+      }
     } on Problem catch (e) {
       if (mounted) setState(() { error = e.message; busy = false; });
     }
@@ -111,7 +120,7 @@ class _AccessState extends State<Access> {
           Text(signup ? 'Create your account' : 'Welcome back',
               style: Theme.of(context).textTheme.headlineSmall),
           const SizedBox(height: 20),
-          TextField(controller: username, autocorrect: false,
+          TextField(enabled: !busy, controller: username, autocorrect: false,
             textInputAction: TextInputAction.next,
             autofillHints: const [AutofillHints.username],
             decoration: InputDecoration(
@@ -119,7 +128,7 @@ class _AccessState extends State<Access> {
               prefixText: signup ? '@' : null,
               helperText: signup ? '3–24 letters, digits or underscores' : null)),
           const SizedBox(height: 16),
-          TextField(controller: password, obscureText: hidden, autocorrect: false,
+          TextField(enabled: !busy, controller: password, obscureText: hidden, autocorrect: false,
             onSubmitted: (_) => submit(),
             decoration: InputDecoration(labelText: 'Password',
               helperText: signup ? '8–128 characters' : null,
@@ -155,7 +164,7 @@ class _InboxState extends State<Inbox> {
   List<RowData>? rows;
   String? error;
   int generation = 0;
-  bool chatting = false;
+  bool chatting = false, dismissed = false;
   RowData? profile;
 
   Future<void> loadProfile() async {
@@ -173,6 +182,7 @@ class _InboxState extends State<Inbox> {
     final deleted = await Navigator.of(context).push(MaterialPageRoute<bool>(
       builder: (_) => Profile(widget.api, profile!)));
     if (mounted && deleted == true) {
+      try { Identity.forget(widget.api.name); } catch (_) {}
       widget.logout();
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Account deleted.')));
       return;
@@ -253,6 +263,13 @@ class _InboxState extends State<Inbox> {
             suffixIcon: search.text.isEmpty ? null : IconButton(
               tooltip: 'Clear search', icon: const Icon(Icons.close),
               onPressed: () { search.clear(); changed(''); })))),
+        if (widget.api.identity == null)
+          TextButton(onPressed: showProfile, child: const Text('Chats locked · Restore key in My profile'))
+        else if (profile != null && !dismissed)
+          ListTile(dense:true, leading:const Icon(Icons.key),
+            title:const Text('Save your chat key before switching browsers.'),
+            trailing: IconButton(tooltip: 'Dismiss', onPressed: () => setState(() => dismissed = true), icon: const Icon(Icons.close)),
+            onTap:showProfile),
         if (error != null) TextButton(onPressed: load, child: Text('$error Retry')),
         Expanded(child: rows == null
             ? Center(child: error == null ? const CircularProgressIndicator() : null)
@@ -275,6 +292,7 @@ class _InboxState extends State<Inbox> {
 }
 
 String inboxPreview(RowData item) {
+  if (item['encrypted'] == 1) return 'Encrypted message';
   final String? mime = item['mime'];
   final String text = item['body'];
   if (mime == null) return text;

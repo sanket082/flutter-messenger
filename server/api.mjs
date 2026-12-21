@@ -45,26 +45,12 @@ function mediaType(data) {
   return null;
 }
 
-const office = {
-  docx: ['word/document.xml', 'wordprocessingml.document'],
-  xlsx: ['xl/workbook.xml', 'spreadsheetml.sheet'],
-  pptx: ['ppt/presentation.xml', 'presentationml.presentation'],
-};
-
-function documentType(data, ext) {
-  if (ext === 'pdf' && data.subarray(0,5).toString() === '%PDF-') return 'application/pdf';
-  if (['txt','csv'].includes(ext) && data.length && !data.includes(0)) {
-    try {
-      new TextDecoder('utf-8', {fatal:true}).decode(data);
-      return ext === 'txt' ? 'text/plain' : 'text/csv';
-    } catch { return null; }
-  }
-  if (Object.hasOwn(office,ext) && data.subarray(0,4).equals(Buffer.from('PK\x03\x04')) &&
-      data.includes('[Content_Types].xml') && data.includes(office[ext][0]) &&
-      !data.includes('vbaProject.bin')) {
-    return 'application/vnd.openxmlformats-officedocument.' + office[ext][1];
-  }
-  return null;
+function envelope(body) {
+  if (typeof body !== 'string' || body.length > 15000 ||
+      !/^e1\.[A-Za-z0-9+/]+={0,2}$/.test(body) ||
+      Buffer.from(body.slice(3),'base64').length < 30)
+    fail(400,'Encrypted message required. Update Ripple.');
+  return body;
 }
 
 async function readMedia(req, avatar = false) {
@@ -76,24 +62,19 @@ async function readMedia(req, avatar = false) {
     fail(400, 'Invalid upload.');
   }
   const file = form.get('file');
-  const caption = form.get('body') ?? '';
   if (!(file instanceof File) || form.getAll('file').length !== 1)
     fail(400, 'Choose one file.');
-  if (typeof caption !== 'string' || caption.trim().length > 2000)
-    fail(400, 'Caption too long.');
   const data = Buffer.from(await file.arrayBuffer());
-  const name = file.name.split(/[\\/]/).pop();
-  const ext = name.split('.').pop().toLowerCase();
-  const mime = mediaType(data) || (!avatar && documentType(data, ext));
-  if (!mime || (avatar && !mime.startsWith('image/')))
-    fail(415, avatar ? 'Choose a JPEG, PNG or WebP image.' : 'Unsupported file type or invalid file.');
-  const image = mime.startsWith('image/');
-  const document = !image && !mime.startsWith('video/');
-  const limit = avatar ? 2 : image ? 8 : document ? 15 : 25;
-  if (data.length > limit * MiB) fail(413, 'File exceeds ' + limit + ' MiB.');
-  const stem = name.replace(/\.[^.]*$/, '').replace(/[^\p{L}\p{N}_ -]/gu,'_').trim().slice(0,100);
-  const filename = document ? (stem || 'document') + '.' + ext : null;
-  return {body: caption.trim(), mime, data, filename};
+  if (avatar) {
+    const mime = mediaType(data);
+    if (!mime?.startsWith('image/')) fail(415,'Choose a JPEG, PNG or WebP image.');
+    if (data.length > 2 * MiB) fail(413,'Image exceeds 2 MiB.');
+    return {mime,data};
+  }
+  if (file.name !== 'sealed.bin' || data.length < 29)
+    fail(415,'Encrypted attachment required.');
+  if (data.length > 25 * MiB + 28) fail(413,'File exceeds 25 MiB.');
+  return {body:envelope(form.get('body')), mime:'application/octet-stream', data, filename:null};
 }
 
 export function messenger(file = 'ripple.sqlite') {
@@ -133,6 +114,11 @@ export function messenger(file = 'ripple.sqlite') {
   if (!sql('PRAGMA table_info(attachments)').all().some(c => c.name === 'filename')) {
     db.exec('ALTER TABLE attachments ADD COLUMN filename TEXT');
   }
+  db.exec('CREATE TABLE IF NOT EXISTS identities (owner TEXT PRIMARY KEY REFERENCES users(name) ON DELETE CASCADE, public_key TEXT UNIQUE NOT NULL)');
+  if (!sql('PRAGMA table_info(messages)').all().some(c => c.name === 'encrypted')) {
+    db.exec('ALTER TABLE messages ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0');
+  }
+  const identity = name => sql('SELECT public_key FROM identities WHERE owner=?').get(name)?.public_key ?? null;
   function status(me, peer) {
     const blocked = !!sql('SELECT 1 FROM blocks WHERE owner=? AND peer=?').get(me,peer);
     const unavailable = blocked || !!sql('SELECT 1 FROM blocks WHERE owner=? AND peer=?').get(peer,me);
@@ -186,11 +172,22 @@ export function messenger(file = 'ripple.sqlite') {
       const token = randomBytes(32).toString('hex');
       sql('DELETE FROM sessions WHERE expires<=?').run(now);
       sql('INSERT INTO sessions VALUES(?,?,?)').run(digest(token),name,now+86400000);
-      return {name, token};
+      return {name, token, publicKey:identity(name)};
     }
     const key = digest(/^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization)?.[1] ?? '');
     const me = sql('SELECT name FROM sessions WHERE key=? AND expires>?').get(key,Date.now())?.name;
     if (!me) fail(401, 'Please sign in again.');
+    if (path === 'POST /keys') {
+      const {publicKey} = await readBody(req);
+      if (typeof publicKey !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(publicKey) ||
+          Buffer.from(publicKey,'base64').toString('base64') !== publicKey ||
+          Buffer.from(publicKey,'base64').equals(Buffer.alloc(32))) fail(400,'Invalid public key.');
+      if (!sql('SELECT 1 FROM sessions WHERE key=? AND expires>?').get(key,Date.now()))
+        fail(401,'Please sign in again.');
+      sql('INSERT OR IGNORE INTO identities VALUES(?,?)').run(me,publicKey);
+      if (identity(me) !== publicKey) fail(409,'Restore your original chat key.');
+      return {publicKey};
+    }
     if (path === 'POST /account/delete') {
       const {password, confirm} = await readBody(req);
       if (confirm !== true || typeof password !== 'string' || !password || password.length > 128)
@@ -265,7 +262,7 @@ export function messenger(file = 'ripple.sqlite') {
       return decorate(me,sql(`WITH mine AS (
         SELECT *, CASE WHEN sender=? THEN recipient ELSE sender END AS name
         FROM messages WHERE sender=? OR recipient=?
-      ) SELECT name,body,sent,sender,mime,filename FROM mine
+      ) SELECT name,body,sent,sender,mime,filename,encrypted FROM mine
         LEFT JOIN attachments ON message_id=id
         WHERE id IN (SELECT max(id) FROM mine GROUP BY name) ORDER BY id DESC`).all(me,me,me));
     }
@@ -286,10 +283,11 @@ export function messenger(file = 'ripple.sqlite') {
     if (path === 'GET /messages') {
       const before = Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
       if (!Number.isSafeInteger(before)) fail(400,'Invalid cursor.');
-      const messages = sql('SELECT id,sender,body,sent,mime,filename,length(data) AS bytes FROM messages LEFT JOIN attachments ON message_id=id WHERE id<? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY id DESC LIMIT 50').all(before,me,peer,peer,me);
-      return url.searchParams.has('details') ? {...status(me,peer),messages} : messages;
+      const messages = sql('SELECT id,sender,body,sent,mime,filename,encrypted,length(data) AS bytes FROM messages LEFT JOIN attachments ON message_id=id WHERE id<? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY id DESC LIMIT 50').all(before,me,peer,peer,me);
+      return url.searchParams.has('details') ? {...status(me,peer),publicKey:identity(peer),messages} : messages;
     }
     requireOpen(me,peer);
+    if (!identity(me) || !identity(peer)) fail(409,'Both accounts need chat keys.');
     if (path === 'POST /media') {
       if (!req.headers['content-type']?.startsWith('multipart/form-data;'))
         fail(415, 'Expected a file upload.');
@@ -301,10 +299,10 @@ export function messenger(file = 'ripple.sqlite') {
         const sent = Date.now();
         db.exec('BEGIN');
         try {
-          const {lastInsertRowid:id} = sql('INSERT INTO messages(sender,recipient,body,sent) VALUES(?,?,?,?)').run(me,peer,body,sent);
+          const {lastInsertRowid:id} = sql('INSERT INTO messages(sender,recipient,body,sent,encrypted) VALUES(?,?,?,?,1)').run(me,peer,body,sent);
           sql('INSERT INTO attachments(message_id,mime,data,filename) VALUES(?,?,?,?)').run(id,mime,data,filename);
           db.exec('COMMIT');
-          return {id,sender:me,body,sent,mime,filename,bytes:data.length};
+          return {id,sender:me,body,sent,encrypted:1,mime,filename,bytes:data.length};
         } catch (err) {
           db.exec('ROLLBACK');
           throw err;
@@ -316,11 +314,10 @@ export function messenger(file = 'ripple.sqlite') {
     if (path === 'POST /messages') {
       const input = await readBody(req);
       requireOpen(me,peer);
-      const body = typeof input.body === 'string' ? input.body.trim() : '';
-      if (!body || body.length > 2000) fail(400,'Enter 1–2000 characters.');
+      const body = envelope(input.body);
       const sent = Date.now();
-      const {lastInsertRowid:id} = sql('INSERT INTO messages(sender,recipient,body,sent) VALUES(?,?,?,?)').run(me,peer,body,sent);
-      return {id,sender:me,body,sent,mime:null,filename:null,bytes:null};
+      const {lastInsertRowid:id} = sql('INSERT INTO messages(sender,recipient,body,sent,encrypted) VALUES(?,?,?,?,1)').run(me,peer,body,sent);
+      return {id,sender:me,body,sent,encrypted:1,mime:null,filename:null,bytes:null};
     }
     fail(404,'Unknown endpoint.');
   }
