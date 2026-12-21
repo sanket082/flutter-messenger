@@ -20,3 +20,12 @@ jobs:
       - run: flutter test
       - run: flutter test --platform chrome test/secure_chat_test.dart
       - run: flutter build web
+  windows-api:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+      - run: node --version
+      - run: node --test server/api.test.mjs

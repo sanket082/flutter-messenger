@@ -77,6 +77,45 @@ async function readMedia(req, avatar = false) {
   return {body:envelope(form.get('body')), mime:'application/octet-stream', data, filename:null};
 }
 
+// Only archive violations that already existed before the users table rebuild.
+// Keep their original columns and values, including BLOBs, out of active queries.
+// In particular, a new user must never inherit an orphaned session or chat.
+function archiveLegacyOrphans(db) {
+  const issues = db.prepare(`SELECT "table" AS child, parent, count(*) AS total
+    FROM pragma_foreign_key_check GROUP BY "table", parent`).all();
+  if (!issues.length) return [];
+  const parents = new Map([
+    ['sessions','users'], ['messages','users'], ['avatars','users'],
+    ['blocks','users'], ['identities','users'], ['attachments','messages']
+  ]);
+  for (const {child,parent} of issues) {
+    if (parents.get(child) !== parent)
+      throw new Error('Unexpected foreign key violation in '+child+' referencing '+parent+'. Migration cancelled.');
+  }
+  const archive = [];
+  function move(table, condition) {
+    // Both identifiers and conditions are fixed by the application.
+    const count = db.prepare('SELECT count(*) AS n FROM '+table+' WHERE '+condition).get().n;
+    if (!count) return;
+    const target = 'recovery_'+table;
+    db.exec('CREATE TABLE '+target+' AS SELECT * FROM '+table+' WHERE '+condition);
+    const copied = db.prepare('SELECT count(*) AS n FROM '+target).get().n;
+    if (copied !== count || db.prepare('DELETE FROM '+table+' WHERE '+condition).run().changes !== count)
+      throw new Error('Could not preserve all records from '+table);
+    archive.push(target+' ('+count+')');
+  }
+  // Capture attachments whose parent is missing or is itself being archived.
+  const missing = column => '('+column+' IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users u WHERE u.name='+column+'))';
+  const orphanMessage = missing('messages.sender')+' OR '+missing('messages.recipient');
+  move('attachments','NOT EXISTS (SELECT 1 FROM messages WHERE messages.id=attachments.message_id AND NOT ('+orphanMessage+'))');
+  move('messages',orphanMessage);
+  move('sessions',missing('sessions.name'));
+  move('avatars',missing('avatars.owner'));
+  move('blocks',missing('blocks.owner')+' OR '+missing('blocks.peer'));
+  if (issues.some(row => row.child === 'identities')) move('identities',missing('identities.owner'));
+  return archive;
+}
+
 export function messenger(file = 'ripple.sqlite') {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
@@ -97,13 +136,16 @@ export function messenger(file = 'ripple.sqlite') {
   if (sql('PRAGMA table_info(users)').all().some(c => c.name === 'email' && c.notnull)) {
     db.exec('PRAGMA foreign_keys=OFF');
     try {
-      db.exec(`BEGIN IMMEDIATE;
-        CREATE TABLE users_new (name TEXT PRIMARY KEY, email TEXT UNIQUE, salt TEXT NOT NULL, password BLOB NOT NULL);
+      db.exec('BEGIN IMMEDIATE');
+      const archive = archiveLegacyOrphans(db);
+      db.exec(`CREATE TABLE users_new (name TEXT PRIMARY KEY, email TEXT UNIQUE, salt TEXT NOT NULL, password BLOB NOT NULL);
         INSERT INTO users_new(name,email,salt,password) SELECT name,email,salt,password FROM users;
         DROP TABLE users;
         ALTER TABLE users_new RENAME TO users;`);
-      if (sql('PRAGMA foreign_key_check').get()) throw new Error('Invalid account references');
+      const violation = sql('PRAGMA foreign_key_check').get();
+      if (violation) throw new Error('Migration rolled back. Invalid reference in '+violation.table+' to '+violation.parent);
       db.exec('COMMIT');
+      if (archive.length) console.warn('Preserved disconnected records in SQLite recovery tables:',archive.join(', '));
     } catch (error) {
       if (db.isTransaction) db.exec('ROLLBACK');
       throw error;

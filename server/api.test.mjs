@@ -286,3 +286,51 @@ test('self-deletion requires password and confirmation and removes only related 
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
   db.close();
 });
+
+test('legacy email migration preserves disconnected records without reassigning them',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const dir=mkdtempSync(join(tmpdir(),'ripple-legacy-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'old.sqlite');
+  const db=new DatabaseSync(file);
+  db.exec(`PRAGMA foreign_keys=OFF;
+    CREATE TABLE users(name TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,salt TEXT NOT NULL,password BLOB NOT NULL);
+    INSERT INTO users VALUES('alice','a@example.org','salt',X'01'),('bob','b@example.org','salt',X'02');
+    CREATE TABLE sessions(key TEXT PRIMARY KEY,name TEXT REFERENCES users,expires INTEGER NOT NULL);
+    INSERT INTO sessions VALUES('orphan','gone',1),('active','alice',2);
+    CREATE TABLE messages(id INTEGER PRIMARY KEY,sender TEXT REFERENCES users,recipient TEXT REFERENCES users,body TEXT NOT NULL,sent INTEGER NOT NULL);
+    INSERT INTO messages VALUES(1,'alice','bob','keep',1),(2,'gone','bob','old',2),(3,'alice','gone','archive',3);
+    CREATE TABLE attachments(message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,mime TEXT NOT NULL,data BLOB NOT NULL);
+    INSERT INTO attachments VALUES(1,'image/png',X'AA'),(2,'image/png',X'BB'),(9,'video/mp4',X'CC');
+    CREATE TABLE blocks(owner TEXT REFERENCES users(name),peer TEXT REFERENCES users(name),PRIMARY KEY(owner,peer));
+    INSERT INTO blocks VALUES('alice','gone'),('bob','alice');
+    CREATE TABLE avatars(owner TEXT PRIMARY KEY REFERENCES users(name),version TEXT NOT NULL,mime TEXT NOT NULL,data BLOB NOT NULL);
+    INSERT INTO avatars VALUES('gone','v1','image/png',X'DD');`);
+  assert.ok(db.prepare('PRAGMA foreign_key_check').get());
+  db.close();
+  for(let i=0;i<2;i++){
+    const api=messenger(file).listen(0,'127.0.0.1');
+    await once(api,'listening');
+    api.close();
+    await once(api,'close');
+  }
+  const check=new DatabaseSync(file);
+  try {
+    const values=query=>check.prepare(query).all().map(row=>Object.values(row)[0]);
+    assert.deepEqual(values('PRAGMA foreign_key_check'),[]);
+    assert.deepEqual(values('SELECT name FROM users ORDER BY name'),['alice','bob']);
+    assert.deepEqual(values('SELECT name FROM sessions'),['alice']);
+    assert.deepEqual(values('SELECT name FROM recovery_sessions'),['gone']);
+    assert.deepEqual(values('SELECT body FROM messages'),['keep']);
+    assert.deepEqual(values('SELECT body FROM recovery_messages ORDER BY id'),['old','archive']);
+    assert.deepEqual(values('SELECT hex(data) FROM attachments'),['AA']);
+    assert.deepEqual(values('SELECT hex(data) FROM recovery_attachments ORDER BY message_id'),['BB','CC']);
+    assert.deepEqual(values('SELECT peer FROM recovery_blocks'),['gone']);
+    assert.deepEqual(values('SELECT peer FROM blocks'),['alice']);
+    assert.deepEqual(values('SELECT hex(data) FROM recovery_avatars'),['DD']);
+    assert.equal(check.prepare('PRAGMA table_info(users)').all().find(c=>c.name==='email').notnull,0);
+  } finally { check.close(); }
+});

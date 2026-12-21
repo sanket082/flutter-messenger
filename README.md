@@ -127,3 +127,17 @@ Back up the database before upgrading. The API makes the email column optional w
 Open **My profile → Delete account**, enter your current password and select **Delete permanently**. Cancel to keep the account unchanged.
 
 Deletion signs you out on every device. It removes your login, profile picture, blocks and all conversations involving you, including messages and attachments from both participants. Other conversations are unaffected. The server keeps a hash of the retired username to prevent reuse. This action cannot be undone in the app. Existing backups and copies people have downloaded can still contain data.
+
+## Windows startup error during the email migration
+
+If an earlier build reports “Invalid account references”, stop the API and close any database editor. In PowerShell, open the folder where you normally start the API. Confirm you see the existing database before proceeding. These commands assume it is in the repository root.
+
+```powershell
+Set-Location "$HOME\flutter-messenger"
+node -e "const db=new (require('node:sqlite').DatabaseSync)('ripple.sqlite',{readOnly:true}); console.table(db.prepare('PRAGMA foreign_key_check').all().slice(0,20)); db.close()"
+node -e "const {DatabaseSync,backup}=require('node:sqlite'); const db=new DatabaseSync('ripple.sqlite',{readOnly:true}); const file='ripple.sqlite.backup-'+Date.now(); backup(db,file).then(()=>console.log('Saved',file)).finally(()=>db.close())"
+```
+
+After the backup succeeds, run `git pull --ff-only` and `node .\server\api.mjs`. Keep the backup private. Do not remove the database, WAL or SHM files.
+
+The legacy upgrade moves records with missing parents into private SQLite tables named `recovery_sessions`, `recovery_messages`, `recovery_attachments`, `recovery_blocks`, `recovery_avatars` or `recovery_identities` as needed. This includes files belonging to a disconnected message. Recovered rows are outside the active app and its account deletion flow. They are not assigned to future accounts. Review their retention separately. The startup log lists counts only. If an unexpected relationship is broken or an archive name is already occupied, the transaction rolls back instead of overwriting anything.
