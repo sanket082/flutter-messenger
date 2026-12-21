@@ -2,6 +2,22 @@
 
 A simple Flutter web messenger with a local Node.js API. Register with a unique username and password, then search for another username to start a one-to-one conversation.
 
+## End-to-end encryption
+
+Deploy the updated API and web app together over HTTPS (localhost works for development). Sign in on each account to register its public key. Sending stays disabled until both accounts have keys. Older clients cannot send plaintext messages to this API.
+
+1. **Save a backup immediately.** In **My profile → Back up chat key**, copy the password-protected string into a password manager. Keep it private. Never paste it into chat or send it to the server.
+2. **On another browser**, sign in, open **My profile → Restore chat key** and enter that backup and your account password. The browser decrypts it locally. Each browser profile and site origin has separate storage. Losing all browser copies and the backup permanently locks you out of encrypted chats. There is no server reset or recovery.
+3. **Verify your contact.** Tap the lock in a chat. Compare the entire safety number in person or over a trusted call before sending sensitive information. The app remembers the first public key for that contact in this browser and blocks sending if it changes. Verify again after restoring on a new device.
+
+New texts, captions, filenames and file contents are encrypted in the sending browser. The inbox shows a generic preview. Open the conversation to read messages. Older messages and files remain readable and unencrypted. Sign-out clears the active key from the app and leaves the password-wrapped key in browser storage. Account deletion removes it from the current browser. Clear site data separately on other devices.
+
+### Security limits
+
+- The API sees accounts, profile pictures, participants, timestamps, attachment presence, sizes, and network metadata. Login still sends the password to the API over HTTPS. The key backup must stay off the server. Use strong unique passwords.
+- The client uses the Dart cryptography package. It derives a conversation key with X25519 and HKDF-SHA256 and uses AES-256-GCM with random 96-bit nonces and sender/recipient context. Each attachment has a separate random key inside its encrypted message. Browser key backups use PBKDF2-HMAC-SHA256 (600,000 iterations, random salt) and AES-256-GCM.
+- Static keys do not provide forward secrecy. A compromised private key can expose earlier conversations. There is no replay protection against a malicious relay, and first contact requires independent verification. A compromised browser or host serving modified web code can access plaintext. This implementation has not received an independent security audit.
+
 ## Run locally
 
 ### Windows (PowerShell)
@@ -81,11 +97,11 @@ flutter test
 flutter build web
 ```
 
-The API test uses a temporary in-memory database. It covers registration, duplicate accounts, login, username search, spoofed sender input, two-way chat, pagination, third-party isolation and logout. The widget test switches between the sign-in and registration forms.
+The API test uses a temporary in-memory database. It covers registration, duplicate accounts, login, username search, spoofed sender input, two-way chat, pagination, third-party isolation and logout. The widget test covers registration and chat controls. The relay integration test starts Node.js and inspects a temporary SQLite database. Run `flutter test --platform chrome test/secure_chat_test.dart` for browser crypto checks.
 
 ## Scope
 
-This is a local development project. Only the web runner is included. There is no password recovery, push notification service or end-to-end encryption. The SQLite file contains message text. Keep it private. Before a public deployment, add HTTPS, abuse controls and database backups.
+This is a local development project. Only the web runner is included. There is no password recovery or push notification service. The SQLite file contains account metadata and any pre-upgrade plaintext history. Keep it private. Before a public deployment, add HTTPS, abuse controls and database backups.
 
 ## Photos, videos and documents
 
@@ -94,7 +110,7 @@ Open a chat, select **Attach image, video or document**, choose a file, and opti
 - Send one JPEG, PNG or WebP image up to 8 MiB, or one MP4 or WebM video up to 25 MiB. Tap an image to zoom. Select **Open video** to download it and use the browser's playback controls. Playback depends on browser codec support. The server does not transcode or strip metadata.
 - Uploads use authenticated multipart requests. Only the two participants can fetch an attachment by message ID. Chat polling returns metadata, and the app fetches images as they appear and videos on demand.
 - Deploy the updated API and Flutter build together. The API creates the attachments table in the existing SQLite database on startup. Keep the same database working directory. Allow at least 26 MiB per request through any reverse proxy.
-- Files are stored as SQLite BLOBs without end-to-end encryption. Back up the database, monitor available disk space and set storage quotas before opening registration to the public. The server checks file signatures and sizes, without scanning or fully decoding media.
+- New files are stored as encrypted SQLite BLOBs. Back up the database, monitor available disk space and set storage quotas before opening registration to the public. The server enforces an overall ciphertext size limit. It cannot scan or validate encrypted file contents.
 
 - Documents support PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), and UTF-8 TXT or CSV up to 15 MiB each. Select the file, add an optional caption and press **Send**. Select **Download** in the conversation to save a copy. Filenames are sanitized. Format checks do not scan for malware. Only open files from people you trust.
 

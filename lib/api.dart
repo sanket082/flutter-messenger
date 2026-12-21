@@ -18,7 +18,8 @@ class Api {
   static const base = String.fromEnvironment('API_URL',
       defaultValue: 'http://127.0.0.1:8787');
   final http.Client client;
-  Api({http.Client? client}) : client = client ?? http.Client();
+  final String endpoint;
+  Api({http.Client? client, this.endpoint = base}) : client = client ?? http.Client();
   String name = '';
   String token = '';
   void Function()? expired;
@@ -34,6 +35,10 @@ class Api {
       final local = await Identity.unlock(account,password,
           backup: backup ?? Identity.saved(account), expected: expected);
       if (session != token) return;
+      final current = Identity.saved(account);
+      if (expected == null && current != null && current != local.backup) {
+        throw KeyProblem('Chat keys changed in another tab. Sign in again.');
+      }
       local.save();
       if (expected == null) {
         final result = await request('keys', {'publicKey':local.publicKey});
@@ -53,7 +58,7 @@ class Api {
 
 
   Future<dynamic> request(String path, [RowData? body]) async {
-    final uri = Uri.parse('$base/$path');
+    final uri = Uri.parse('$endpoint/$path');
     final headers = {
       if (body != null) 'Content-Type': 'application/json',
       if (token.isNotEmpty) 'Authorization': 'Bearer $token',
@@ -102,7 +107,7 @@ class Api {
   }
 
   Future<RowData> _upload(String peer, Uint8List bytes, String caption) async {
-    final request = http.MultipartRequest('POST', Uri.parse('$base/media?peer=$peer'))
+    final request = http.MultipartRequest('POST', Uri.parse('$endpoint/media?peer=$peer'))
       ..fields['body'] = caption
       ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: 'sealed.bin'));
     final response = await _transfer(request);
@@ -120,12 +125,12 @@ class Api {
   }
 
   Future<Uint8List> avatar(String name) async {
-    final response = await _transfer(http.Request('GET', Uri.parse('$base/avatar?name=$name')));
+    final response = await _transfer(http.Request('GET', Uri.parse('$endpoint/avatar?name=$name')));
     return response.bodyBytes;
   }
 
   Future<String> setAvatar(Uint8List bytes) async {
-    final request = http.MultipartRequest('POST', Uri.parse('$base/avatar'))
+    final request = http.MultipartRequest('POST', Uri.parse('$endpoint/avatar'))
       ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: 'photo.png'));
     final response = await _transfer(request);
     return jsonDecode(utf8.decode(response.bodyBytes))['avatar'] as String;
@@ -133,7 +138,7 @@ class Api {
 
   Future<Uint8List> download(RowData message) async {
     final int id = message['id'];
-    final response = await _transfer(http.Request('GET', Uri.parse('$base/media/$id')));
+    final response = await _transfer(http.Request('GET', Uri.parse('$endpoint/media/$id')));
     if (message['encrypted'] == 0) return response.bodyBytes;
     try {
       return await message['openFile'](response.bodyBytes);

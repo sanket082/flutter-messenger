@@ -1,8 +1,21 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ripple_chat/secure_chat.dart';
 
 void main() {
+  test('browser backup uses the production password work factor', () async {
+    final identity = await Identity.unlock('browser_user','sample password');
+    identity.save();
+    try {
+      final restored = await Identity.unlock('browser_user','sample password',
+        expected:identity.publicKey,backup:Identity.saved('browser_user'));
+      expect(restored.publicKey,identity.publicKey);
+    } finally {
+      Identity.forget('browser_user');
+    }
+  }, skip: !kIsWeb, timeout: const Timeout(Duration(minutes: 2)));
+
   test('two endpoints, authenticated content, backup and contact key pinning', () async {
     final a = await Identity.unlock('alice','passphrase',iterations:10);
     final b = await Identity.unlock('bob','another',iterations:10);
