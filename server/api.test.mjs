@@ -92,3 +92,80 @@ test('participant-only media, captions, type and size validation', async t => {
     assert.equal(inbox[0].data,undefined);
   }
 });
+
+test('documents, profile privacy and independent blocks survive restart',async t=>{
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const dir=mkdtempSync(join(tmpdir(),'ripple-test-'));
+  let api,base;
+  async function start(){
+    api=messenger(join(dir,'test.sqlite')).listen(0,'127.0.0.1');
+    await once(api,'listening');
+    base='http://127.0.0.1:'+api.address().port+'/';
+  }
+  async function stop(){
+    api.close();
+    await once(api,'close');
+  }
+  await start();
+  t.after(async()=>{await stop();rmSync(dir,{recursive:true,force:true});});
+  async function request(path,token,body,status=200){
+    const form=body instanceof FormData;
+    const response=await fetch(base+path,{
+      headers:{Authorization:'Bearer '+token,...(form?{}:{'Content-Type':'application/json'})},
+      method:body?'POST':'GET',body:form?body:JSON.stringify(body)
+    });
+    assert.equal(response.status,status,path);
+    return response;
+  }
+  async function register(name){
+    return (await (await request('signup','',{name,email:name+'@example.org',password:'password'})).json()).token;
+  }
+  function file(name,data){
+    const form=new FormData();
+    form.append('file',new Blob([data]),name);
+    form.append('body','Read this');
+    return form;
+  }
+  const a=await register('alice'), b=await register('bob'), c=await register('carol');
+  const image=file('pic.png',Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGNkYPjPwMDAxMDAwMDAAAALHwEDmIWXfgAAAABJRU5ErkJggg==','base64'));
+  const doc=file('hello.txt','Hello world');
+  const media='media?peer=bob';
+  await request('avatar',a,doc,415);
+  await request('avatar',a,image);
+  const picture='avatar?name=alice';
+  assert.equal((await request(picture,b)).headers.get('content-type'),'image/png');
+  await request(picture,'',undefined,401);
+  await request(media,a,file('fake.pdf','text'),415);
+  await request(media,a,file('run.exe','text'),415);
+  const message=await (await request(media,a,doc)).json();
+  assert.equal(message.filename,'hello.txt');
+  const url='media/'+message.id;
+  const download=await request(url,b);
+  assert.match(download.headers.get('content-disposition'),/^attachment/);
+  assert.equal(await download.text(),'Hello world');
+  await request(url,c,undefined,404);
+  await request('block?peer=alice',a,{},404);
+  await request('block?peer=bob',a,{});
+  await stop();
+  await start();
+  assert.deepEqual((await (await request('profile',a)).json()).blocked,['bob']);
+  await request(picture,b,undefined,404);
+  await request(picture,c);
+  await request(media,a,doc,403);
+  await request('media?peer=alice',b,image,403);
+  await request('messages?peer=alice',b,{body:'test'},403);
+  await request('messages?peer=bob',a,{body:'test'},403);
+  const chat=await (await request('messages?peer=alice&details=1',b)).json();
+  assert.equal(chat.unavailable,true);
+  assert.equal(chat.messages[0].filename,'hello.txt');
+  await request(url,b);
+  await request('block?peer=alice',b,{});
+  await request('unblock?peer=bob',a,{});
+  await request(media,a,doc,403);
+  await request('unblock?peer=alice',b,{});
+  await request(media,a,doc);
+  await request('avatar/remove',a,{});
+  await request(picture,b,undefined,404);
+});

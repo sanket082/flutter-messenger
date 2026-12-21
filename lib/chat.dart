@@ -1,3 +1,4 @@
+import 'profile.dart';
 import 'dart:async';
 // Keep the Material import compatible with Flutter releases before 3.47.
 // ignore: deprecated_member_use
@@ -42,12 +43,17 @@ class _ChatState extends State<Chat> {
     if (loading) return;
     loading = true;
     try {
+      final started = revision;
       final page = <RowData>[];
       // Catch up across multiple pages if the tab was suspended.
       var cursor = before;
       final previous = ready && before == null ? messages.keys.toSet() : <int>{};
       while (mounted) {
-        final batch = await widget.api.rows(cursor == null ? path : '$path&before=$cursor');
+        final RowData result = await widget.api.request(
+          cursor == null ? '$path&details=1' : '$path&details=1&before=$cursor');
+        if (!mounted) return;
+        if (revision == started) setState(() => applyStatus(result));
+        final batch = (result['messages'] as List).cast<RowData>();
         page.addAll(batch);
         if (previous.isEmpty || batch.length < 50 ||
             batch.any((m) => previous.contains(m['id']))) break;
@@ -69,6 +75,41 @@ class _ChatState extends State<Chat> {
     }
   }
 
+  bool blocked = false, unavailable = false, changing = false;
+  String? avatar;
+  int revision = 0;
+
+  void applyStatus(RowData state) {
+    blocked = state['blocked'] == true;
+    unavailable = state['unavailable'] == true;
+    avatar = state['avatar'];
+  }
+
+  Future<void> toggleBlock() async {
+    final action = blocked ? 'Unblock' : 'Block';
+    final confirmed = await showDialog<bool>(context: context, builder: (context) =>
+      AlertDialog(title: Text('$action @${widget.peer}?'),
+        content: Text(blocked ? 'Allow new messages if neither account has a block in place.'
+          : 'Neither of you can send new messages or see the other’s profile picture. Past messages stay available.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context,true), child: Text(action)),
+        ]));
+    if (confirmed != true || !mounted) return;
+    setState(() => changing = true);
+    try {
+      final RowData result = await widget.api.request('${action.toLowerCase()}?peer=${widget.peer}', {});
+      if (mounted) setState(() {
+        revision++;
+        applyStatus(result);
+      });
+    } on Problem catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+    } finally {
+      if (mounted) setState(() => changing = false);
+    }
+  }
+
   XFile? selected;
   Future<void> choose() async {
     try {
@@ -85,12 +126,12 @@ class _ChatState extends State<Chat> {
   Future<void> send() async {
     final text = draft.text.trim();
     final file = selected;
-    if (sending || (text.isEmpty && file == null)) return;
+    if (unavailable || changing || sending || (text.isEmpty && file == null)) return;
     setState(() => sending = true);
     try {
       final RowData message = file == null
           ? await widget.api.request(path, {'body': text})
-          : await widget.api.upload(widget.peer, await file.readAsBytes(), text);
+          : await widget.api.upload(widget.peer, await file.readAsBytes(), text, file.name);
       if (!mounted) return;
       draft.clear();
       selected = null;
@@ -119,7 +160,15 @@ class _ChatState extends State<Chat> {
     final ids = messages.keys.toList()..sort((a,b) => b.compareTo(a));
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: Text('@'+widget.peer)),
+      appBar: AppBar(title: Row(children: [
+        Avatar(widget.api, widget.peer, avatar),
+        const SizedBox(width: 10),
+        Expanded(child: Text('@'+widget.peer, overflow: TextOverflow.ellipsis)),
+      ]), actions: [
+        IconButton(tooltip: blocked ? 'Unblock user' : 'Block user',
+          icon: Icon(blocked ? Icons.lock_open : Icons.block),
+          onPressed: changing || sending || !ready ? null : toggleBlock),
+      ]),
       body: SafeArea(child: Center(child: SizedBox(width: 720, child: Column(children: [
         if (error != null) TextButton(onPressed: () => refresh(), child: Text('$error Retry')),
         Expanded(child: ids.isEmpty
@@ -154,6 +203,11 @@ class _ChatState extends State<Chat> {
                       Text(stamp(context,m['sent']),style: TextStyle(color: ink,fontSize: 11)),
                     ])));
               })),
+        if (unavailable)
+          ListTile(title: Text(blocked ? 'You blocked this user.' : 'Messaging is unavailable.'),
+            trailing: blocked ? TextButton(onPressed: changing ? null : toggleBlock,
+              child: const Text('Unblock')) : null)
+        else if (ready) ...[
         if (selected != null) ...[
           if (sending) const LinearProgressIndicator(),
           ListTile(
@@ -165,7 +219,7 @@ class _ChatState extends State<Chat> {
           ),
         ],
         Padding(padding: const EdgeInsets.all(12),child: Row(children: [
-          IconButton(tooltip: 'Attach image or video', icon: const Icon(Icons.add_photo_alternate_outlined),
+          IconButton(tooltip: 'Attach image, video or document', icon: const Icon(Icons.attach_file),
             onPressed: sending ? null : choose),
           Expanded(child: TextField(controller: draft, maxLength: 2000,
             readOnly: sending, textInputAction: TextInputAction.send,
@@ -175,6 +229,7 @@ class _ChatState extends State<Chat> {
           IconButton.filled(tooltip: 'Send', onPressed: sending ? null : send,
             icon: const Icon(Icons.send_rounded)),
         ])),
+        ],
       ])))),
     );
   }

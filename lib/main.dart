@@ -1,3 +1,4 @@
+import 'profile.dart';
 import 'dart:async';
 // Keep the Material import compatible with Flutter releases before 3.47.
 // ignore: deprecated_member_use
@@ -158,10 +159,32 @@ class _InboxState extends State<Inbox> {
   String? error;
   int generation = 0;
   bool chatting = false;
+  RowData? profile;
+
+  Future<void> loadProfile() async {
+    try {
+      final RowData data = await widget.api.request('profile');
+      if (mounted) setState(() => profile = data);
+    } on Problem catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  Future<void> showProfile() async {
+    await loadProfile();
+    if (!mounted || profile == null || widget.api.token.isEmpty) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => Profile(widget.api, profile!)));
+    if (mounted && widget.api.token.isNotEmpty) {
+      loadProfile();
+      load();
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    loadProfile();
     load();
     poll = Timer.periodic(const Duration(seconds: 3), (_) {
       if (!chatting && search.text.trim().isEmpty && rows != null) load();
@@ -209,7 +232,8 @@ class _InboxState extends State<Inbox> {
     final looking = search.text.trim().isNotEmpty;
     return Scaffold(
       appBar: AppBar(title: const Text('Messages'), actions: [
-        ConstrainedBox(constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .34), child: Text('@'+widget.api.name, overflow: TextOverflow.ellipsis)),
+        IconButton(tooltip: 'My profile', onPressed: showProfile,
+          icon: Avatar(widget.api, widget.api.name, profile?['avatar'], radius: 17)),
         IconButton(tooltip: 'Sign out', icon: const Icon(Icons.logout), onPressed: () async {
           try {
             await widget.api.request('logout', {});
@@ -236,8 +260,8 @@ class _InboxState extends State<Inbox> {
                     final item = rows![i];
                     final String name = item['name'];
                     return ListTile(
-                      leading: CircleAvatar(child: Text(name[0].toUpperCase())),
-                      title: Text('@$name'),
+                      leading: Avatar(widget.api, name, item['avatar']),
+                      title: Text(item['blocked'] == true ? '@$name · Blocked' : '@$name'),
                       subtitle: looking ? null : Text(inboxPreview(item), maxLines: 1, overflow: TextOverflow.ellipsis),
                       trailing: looking ? const Icon(Icons.chat_bubble_outline) : Text(stamp(context,item['sent'])),
                       onTap: () => open(name),
@@ -252,6 +276,6 @@ String inboxPreview(RowData item) {
   final String? mime = item['mime'];
   final String text = item['body'];
   if (mime == null) return text;
-  final kind = mime.startsWith('image/') ? 'Photo' : 'Video';
+  final kind = item['filename'] ?? (mime.startsWith('image/') ? 'Photo' : 'Video');
   return text.isEmpty ? kind : '$kind · $text';
 }

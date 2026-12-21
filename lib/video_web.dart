@@ -48,3 +48,13 @@ class _MovieState extends State<Movie> {
     super.dispose();
   }
 }
+
+void saveDocument(Uint8List bytes, String name) {
+  final blob = web.Blob([bytes.toJS].toJS, web.BlobPropertyBag(type: 'application/octet-stream'));
+  final url = web.URL.createObjectURL(blob);
+  final link = web.HTMLAnchorElement();
+  link.href = url;
+  link.download = name;
+  link.click();
+  Future<void>.delayed(const Duration(seconds: 30), () => web.URL.revokeObjectURL(url));
+}

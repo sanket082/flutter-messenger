@@ -45,8 +45,30 @@ function mediaType(data) {
   return null;
 }
 
-async function readMedia(req) {
-  const bytes = await readBytes(req, 25 * MiB + 16384);
+const office = {
+  docx: ['word/document.xml', 'wordprocessingml.document'],
+  xlsx: ['xl/workbook.xml', 'spreadsheetml.sheet'],
+  pptx: ['ppt/presentation.xml', 'presentationml.presentation'],
+};
+
+function documentType(data, ext) {
+  if (ext === 'pdf' && data.subarray(0,5).toString() === '%PDF-') return 'application/pdf';
+  if (['txt','csv'].includes(ext) && data.length && !data.includes(0)) {
+    try {
+      new TextDecoder('utf-8', {fatal:true}).decode(data);
+      return ext === 'txt' ? 'text/plain' : 'text/csv';
+    } catch { return null; }
+  }
+  if (Object.hasOwn(office,ext) && data.subarray(0,4).equals(Buffer.from('PK\x03\x04')) &&
+      data.includes('[Content_Types].xml') && data.includes(office[ext][0]) &&
+      !data.includes('vbaProject.bin')) {
+    return 'application/vnd.openxmlformats-officedocument.' + office[ext][1];
+  }
+  return null;
+}
+
+async function readMedia(req, avatar = false) {
+  const bytes = await readBytes(req, (avatar ? 2 : 25) * MiB + 16384);
   let form;
   try {
     form = await new Response(bytes, {headers: {'content-type': req.headers['content-type']}}).formData();
@@ -60,12 +82,18 @@ async function readMedia(req) {
   if (typeof caption !== 'string' || caption.trim().length > 2000)
     fail(400, 'Caption too long.');
   const data = Buffer.from(await file.arrayBuffer());
-  const mime = mediaType(data);
-  if (!mime) fail(415, 'Choose a JPEG, PNG, WebP, MP4 or WebM file.');
+  const name = file.name.split(/[\\/]/).pop();
+  const ext = name.split('.').pop().toLowerCase();
+  const mime = mediaType(data) || (!avatar && documentType(data, ext));
+  if (!mime || (avatar && !mime.startsWith('image/')))
+    fail(415, avatar ? 'Choose a JPEG, PNG or WebP image.' : 'Unsupported file type or invalid file.');
   const image = mime.startsWith('image/');
-  if (data.length > (image ? 8 : 25) * MiB)
-    fail(413, image ? 'Images must be 8 MiB or smaller.' : 'Videos must be 25 MiB or smaller.');
-  return {body: caption.trim(), mime, data};
+  const document = !image && !mime.startsWith('video/');
+  const limit = avatar ? 2 : image ? 8 : document ? 15 : 25;
+  if (data.length > limit * MiB) fail(413, 'File exceeds ' + limit + ' MiB.');
+  const stem = name.replace(/\.[^.]*$/, '').replace(/[^\p{L}\p{N}_ -]/gu,'_').trim().slice(0,100);
+  const filename = document ? (stem || 'document') + '.' + ext : null;
+  return {body: caption.trim(), mime, data, filename};
 }
 
 export function messenger(file = 'ripple.sqlite') {
@@ -76,10 +104,30 @@ export function messenger(file = 'ripple.sqlite') {
     'CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, name TEXT REFERENCES users, expires INTEGER NOT NULL)',
     'CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, sender TEXT REFERENCES users, recipient TEXT REFERENCES users, body TEXT NOT NULL, sent INTEGER NOT NULL)',
     'CREATE TABLE IF NOT EXISTS attachments (message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, mime TEXT NOT NULL, data BLOB NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS avatars (owner TEXT PRIMARY KEY REFERENCES users(name), version TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS blocks (owner TEXT REFERENCES users(name), peer TEXT REFERENCES users(name), PRIMARY KEY(owner,peer), CHECK(owner<>peer))',
     'CREATE INDEX IF NOT EXISTS outgoing ON messages(sender,recipient,id)',
     'CREATE INDEX IF NOT EXISTS incoming ON messages(recipient,sender,id)'
   ].join(';'));
   const sql = query => db.prepare(query);
+  if (!sql('PRAGMA table_info(attachments)').all().some(c => c.name === 'filename')) {
+    db.exec('ALTER TABLE attachments ADD COLUMN filename TEXT');
+  }
+  function status(me, peer) {
+    const blocked = !!sql('SELECT 1 FROM blocks WHERE owner=? AND peer=?').get(me,peer);
+    const unavailable = blocked || !!sql('SELECT 1 FROM blocks WHERE owner=? AND peer=?').get(peer,me);
+    const avatar = unavailable ? null : sql('SELECT version FROM avatars WHERE owner=?').get(peer)?.version ?? null;
+    return {blocked, unavailable, avatar};
+  }
+  function requireOpen(me, peer) {
+    if (status(me,peer).unavailable) fail(403, 'Messaging is unavailable for this conversation.');
+  }
+  function decorate(me, items) {
+    return items.map(item => {
+      const {avatar, blocked} = status(me,item.name);
+      return {...item, ...(avatar && {avatar}), ...(blocked && {blocked})};
+    });
+  }
   const limits = new Map();
   let uploads = 0;
   async function route(req) {
@@ -125,21 +173,48 @@ export function messenger(file = 'ripple.sqlite') {
       sql('DELETE FROM sessions WHERE key=?').run(key);
       return {};
     }
+    if (path === 'GET /profile') {
+      const blocked = sql('SELECT peer FROM blocks WHERE owner=? ORDER BY peer').all(me).map(r=>r.peer);
+      return {avatar:status(me,me).avatar, blocked};
+    }
+    if (path === 'GET /avatar') {
+      const name = url.searchParams.get('name');
+      if (!name || status(me,name).unavailable) fail(404,'No picture.');
+      const picture = sql('SELECT mime,data FROM avatars WHERE owner=?').get(name);
+      if (!picture) fail(404,'No picture.');
+      return picture;
+    }
+    if (path === 'POST /avatar/remove') {
+      sql('DELETE FROM avatars WHERE owner=?').run(me);
+      return {avatar:null};
+    }
+    if (path === 'POST /avatar') {
+      if (uploads >= 3) fail(503,'Server busy. Please retry.');
+      uploads++;
+      try {
+        const {mime,data} = await readMedia(req,true);
+        const avatar = randomBytes(12).toString('hex');
+        sql('INSERT OR REPLACE INTO avatars(owner,version,mime,data) VALUES(?,?,?,?)').run(me,avatar,mime,data);
+        return {avatar};
+      } finally {
+        uploads--;
+      }
+    }
     if (path === 'GET /people') {
       const q = (url.searchParams.get('q') ?? '').trim().toLowerCase().replace(/^@/,'');
       if (!/^[a-z0-9_]{1,24}$/.test(q)) return [];
-      return sql('SELECT name FROM users WHERE name GLOB ? AND name<>? ORDER BY name LIMIT 25').all(q+'*',me);
+      return decorate(me, sql('SELECT name FROM users WHERE name GLOB ? AND name<>? ORDER BY name LIMIT 25').all(q+'*',me));
     }
     if (path === 'GET /inbox') {
-      return sql(`WITH mine AS (
+      return decorate(me,sql(`WITH mine AS (
         SELECT *, CASE WHEN sender=? THEN recipient ELSE sender END AS name
         FROM messages WHERE sender=? OR recipient=?
-      ) SELECT name,body,sent,sender,mime FROM mine
+      ) SELECT name,body,sent,sender,mime,filename FROM mine
         LEFT JOIN attachments ON message_id=id
-        WHERE id IN (SELECT max(id) FROM mine GROUP BY name) ORDER BY id DESC`).all(me,me,me);
+        WHERE id IN (SELECT max(id) FROM mine GROUP BY name) ORDER BY id DESC`).all(me,me,me));
     }
     if (req.method === 'GET' && /^\/media\/[0-9]+$/.test(url.pathname)) {
-      const file = sql(`SELECT mime,data FROM messages JOIN attachments ON message_id=id
+      const file = sql(`SELECT mime,data,filename FROM messages JOIN attachments ON message_id=id
         WHERE id=? AND (sender=? OR recipient=?)`).get(url.pathname.slice(7),me,me);
       if (!file) fail(404, 'Attachment unavailable.');
       return file;
@@ -147,25 +222,33 @@ export function messenger(file = 'ripple.sqlite') {
     const peer = url.searchParams.get('peer');
     if (!peer || peer === me || !sql('SELECT 1 FROM users WHERE name=?').get(peer))
       fail(404,'User not found.');
+    if (path === 'POST /block' || path === 'POST /unblock') {
+      if (path === 'POST /block') sql('INSERT OR IGNORE INTO blocks VALUES(?,?)').run(me,peer);
+      else sql('DELETE FROM blocks WHERE owner=? AND peer=?').run(me,peer);
+      return status(me,peer);
+    }
     if (path === 'GET /messages') {
       const before = Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
       if (!Number.isSafeInteger(before)) fail(400,'Invalid cursor.');
-      return sql('SELECT id,sender,body,sent,mime,length(data) AS bytes FROM messages LEFT JOIN attachments ON message_id=id WHERE id<? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY id DESC LIMIT 50').all(before,me,peer,peer,me);
+      const messages = sql('SELECT id,sender,body,sent,mime,filename,length(data) AS bytes FROM messages LEFT JOIN attachments ON message_id=id WHERE id<? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY id DESC LIMIT 50').all(before,me,peer,peer,me);
+      return url.searchParams.has('details') ? {...status(me,peer),messages} : messages;
     }
+    requireOpen(me,peer);
     if (path === 'POST /media') {
       if (!req.headers['content-type']?.startsWith('multipart/form-data;'))
         fail(415, 'Expected a file upload.');
       if (uploads >= 3) fail(503, 'Server busy. Please retry.');
       uploads++;
       try {
-        const {body,mime,data} = await readMedia(req);
+        const {body,mime,data,filename} = await readMedia(req);
+        requireOpen(me,peer);
         const sent = Date.now();
         db.exec('BEGIN');
         try {
           const {lastInsertRowid:id} = sql('INSERT INTO messages(sender,recipient,body,sent) VALUES(?,?,?,?)').run(me,peer,body,sent);
-          sql('INSERT INTO attachments VALUES(?,?,?)').run(id,mime,data);
+          sql('INSERT INTO attachments(message_id,mime,data,filename) VALUES(?,?,?,?)').run(id,mime,data,filename);
           db.exec('COMMIT');
-          return {id,sender:me,body,sent,mime,bytes:data.length};
+          return {id,sender:me,body,sent,mime,filename,bytes:data.length};
         } catch (err) {
           db.exec('ROLLBACK');
           throw err;
@@ -176,11 +259,12 @@ export function messenger(file = 'ripple.sqlite') {
     }
     if (path === 'POST /messages') {
       const input = await readBody(req);
+      requireOpen(me,peer);
       const body = typeof input.body === 'string' ? input.body.trim() : '';
       if (!body || body.length > 2000) fail(400,'Enter 1–2000 characters.');
       const sent = Date.now();
       const {lastInsertRowid:id} = sql('INSERT INTO messages(sender,recipient,body,sent) VALUES(?,?,?,?)').run(me,peer,body,sent);
-      return {id,sender:me,body,sent,mime:null,bytes:null};
+      return {id,sender:me,body,sent,mime:null,filename:null,bytes:null};
     }
     fail(404,'Unknown endpoint.');
   }
@@ -198,6 +282,7 @@ export function messenger(file = 'ripple.sqlite') {
       const result = await route(req);
       if (result.data instanceof Uint8Array) {
         res.setHeader('Content-Type',result.mime);
+        if (result.filename) res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(result.filename));
         res.setHeader('X-Content-Type-Options','nosniff');
         res.setHeader('Content-Security-Policy',"default-src 'none'; sandbox");
         res.end(result.data);

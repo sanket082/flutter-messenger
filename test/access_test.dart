@@ -22,6 +22,7 @@ void main() {
   });
 
   testWidgets('register, search, send a message and return to inbox', (tester) async {
+    bool blocked = false;
     final sent = <RowData>[];
     final client = MockClient((request) async {
       http.Response ok(Object value) => http.Response(jsonEncode(value), 200);
@@ -31,6 +32,12 @@ void main() {
       }
       expect(request.headers['Authorization'], 'Bearer test');
       switch (request.url.path) {
+        case '/profile':
+          return ok({'blocked': <String>[]});
+        case '/block':
+        case '/unblock':
+          blocked = request.url.path == '/block';
+          return ok({'blocked':blocked, 'unavailable':blocked});
         case '/inbox':
           return ok([for (final m in sent) {...m, 'name': 'bob'}]);
         case '/people':
@@ -38,7 +45,7 @@ void main() {
           return ok([{'name': 'bob'}]);
         case '/messages':
           expect(request.url.queryParameters['peer'], 'bob');
-          if (request.method == 'GET') return ok(sent);
+          if (request.method == 'GET') return ok({'messages':sent, 'blocked':blocked, 'unavailable':blocked});
           sent.add({'id': 1, 'body': jsonDecode(request.body)['body'],
             'sender': 'alice', 'sent': DateTime.now().millisecondsSinceEpoch});
           return ok(sent.single);
@@ -66,11 +73,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(sent.single['body'], 'Hello Bob');
     expect(find.byType(SelectableText), findsOneWidget);
+    expect(find.byTooltip('Attach image, video or document'), findsOneWidget);
+    await tester.tap(find.byTooltip('Block user'));
+    await tester.pumpAndSettle();
+    await tap('Block');
+    expect(find.byTooltip('Send'), findsNothing);
+    expect(find.text('You blocked this user.'), findsOneWidget);
+    await tap('Unblock');
+    await tester.tap(find.widgetWithText(FilledButton, 'Unblock'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Send'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
     expect(find.text('Hello Bob'), findsOneWidget);
+    await tester.tap(find.byTooltip('My profile'));
+    await tester.pumpAndSettle();
+    expect(find.text('Upload picture'), findsOneWidget);
+    expect(find.text('Blocked users'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

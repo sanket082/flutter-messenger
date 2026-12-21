@@ -87,11 +87,21 @@ The API test uses a temporary in-memory database. It covers registration, duplic
 
 This is a local development project. Only the web runner is included. Email addresses serve as login identifiers and are not verified. There is no password recovery, push notification service or end-to-end encryption. The SQLite file contains message text. Keep it private. Before a public deployment, add HTTPS, email verification, abuse controls and database backups.
 
-## Photos and videos
+## Photos, videos and documents
 
-Open a chat, select **Attach image or video**, choose a file, and optionally add a caption. Press **Send** to upload. Use **Remove attachment** to cancel before sending.
+Open a chat, select **Attach image, video or document**, choose a file, and optionally add a caption. Press **Send** to upload. Use **Remove attachment** to cancel before sending.
 
 - Send one JPEG, PNG or WebP image up to 8 MiB, or one MP4 or WebM video up to 25 MiB. Tap an image to zoom. Select **Open video** to download it and use the browser's playback controls. Playback depends on browser codec support. The server does not transcode or strip metadata.
 - Uploads use authenticated multipart requests. Only the two participants can fetch an attachment by message ID. Chat polling returns metadata, and the app fetches images as they appear and videos on demand.
 - Deploy the updated API and Flutter build together. The API creates the attachments table in the existing SQLite database on startup. Keep the same database working directory. Allow at least 26 MiB per request through any reverse proxy.
 - Files are stored as SQLite BLOBs without end-to-end encryption. Back up the database, monitor available disk space and set storage quotas before opening registration to the public. The server checks file signatures and sizes, without scanning or fully decoding media.
+
+- Documents support PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), and UTF-8 TXT or CSV up to 15 MiB each. Select the file, add an optional caption and press **Send**. Select **Download** in the conversation to save a copy. Filenames are sanitized. Format checks do not scan for malware. Only open files from people you trust.
+
+## Profile pictures and blocking
+
+Select your initial or picture in the inbox toolbar to open **My profile**. Choose **Upload picture** or **Change picture**, preview the square crop and select **Save picture**. JPEG, PNG and WebP files up to 8 MiB are supported. The app sends a 320 × 320 PNG. Signed-in users can see pictures in search, the inbox and chats. Choose **Remove picture** to restore your initial.
+
+Open a chat, select **Block user** in the toolbar and confirm. Both people retain the chat history and earlier downloads. Neither can send new messages or attachments or see the other's picture while a block is active. Usernames remain searchable. Unblock from the conversation or under **My profile → Blocked users**. If both users blocked each other, both must unblock before messaging resumes.
+
+Back up the database before upgrading. The API adds the avatars and blocks tables and a nullable filename column to attachments automatically. Deploy the API and rebuilt web client together.

@@ -70,12 +70,24 @@ class Api {
     }
   }
 
-  Future<RowData> upload(String peer, Uint8List bytes, String caption) async {
+  Future<RowData> upload(String peer, Uint8List bytes, String caption, String filename) async {
     final request = http.MultipartRequest('POST', Uri.parse('$base/media?peer=$peer'))
       ..fields['body'] = caption
-      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: 'attachment'));
+      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
     final response = await _transfer(request);
     return jsonDecode(utf8.decode(response.bodyBytes)) as RowData;
+  }
+
+  Future<Uint8List> avatar(String name) async {
+    final response = await _transfer(http.Request('GET', Uri.parse('$base/avatar?name=$name')));
+    return response.bodyBytes;
+  }
+
+  Future<String> setAvatar(Uint8List bytes) async {
+    final request = http.MultipartRequest('POST', Uri.parse('$base/avatar'))
+      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: 'photo.png'));
+    final response = await _transfer(request);
+    return jsonDecode(utf8.decode(response.bodyBytes))['avatar'] as String;
   }
 
   Future<Uint8List> download(int id) async {

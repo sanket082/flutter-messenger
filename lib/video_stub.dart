@@ -9,3 +9,6 @@ class Movie extends StatelessWidget {
   @override
   Widget build(BuildContext context) => const Text('Open Ripple in a browser to play video.');
 }
+
+void saveDocument(Uint8List bytes, String name) =>
+    throw UnsupportedError('Downloads require Flutter Web.');
