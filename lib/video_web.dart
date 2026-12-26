@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
@@ -56,6 +57,16 @@ class _MovieState extends State<Movie> {
 }
 
 void saveDocument(Uint8List bytes, String name) {
+  if (const bool.fromEnvironment('PORTABLE')) {
+    // Keep each WebView message small. Android asks for a destination.
+    if (web.window.prompt('ripple:begin',name) != 'ok') return;
+    for (var start=0; start<bytes.length; start+=49152) {
+      final end = start+49152 < bytes.length ? start+49152 : bytes.length;
+      if (web.window.prompt('ripple:part',base64Encode(Uint8List.sublistView(bytes,start,end))) != 'ok') return;
+    }
+    web.window.prompt('ripple:save','');
+    return;
+  }
   final blob = web.Blob([bytes.toJS].toJS, web.BlobPropertyBag(type: 'application/octet-stream'));
   final url = web.URL.createObjectURL(blob);
   final link = web.HTMLAnchorElement();

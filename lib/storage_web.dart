@@ -1,12 +1,16 @@
+import 'dart:convert';
 import 'dart:js_interop';
 import 'package:web/web.dart' as web;
 
-String? readLocal(String name) => web.window.localStorage.getItem(name);
+String _slot(String name) => const bool.fromEnvironment('PORTABLE')
+    ? jsonEncode([Uri.base.queryParameters['server'],name]) : name;
+
+String? readLocal(String name) => web.window.localStorage.getItem(_slot(name));
 void writeLocal(String name, String? value) {
   if (value == null) {
-    web.window.localStorage.removeItem(name);
+    web.window.localStorage.removeItem(_slot(name));
   } else {
-    web.window.localStorage.setItem(name, value);
+    web.window.localStorage.setItem(_slot(name), value);
   }
 }
 

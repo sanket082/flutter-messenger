@@ -21,7 +21,10 @@ class Api {
       defaultValue: 'http://127.0.0.1:8787');
   final http.Client client;
   final String endpoint;
-  Api({http.Client? client, this.endpoint = base}) : client = client ?? http.Client();
+  Api({http.Client? client, String? endpoint})
+      : endpoint = endpoint ?? (const bool.fromEnvironment('PORTABLE')
+            ? Uri.base.queryParameters['server'] ?? base : base),
+        client = client ?? http.Client();
   String name = '';
   String token = '';
   void Function()? expired;

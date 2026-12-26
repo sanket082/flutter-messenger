@@ -11,3 +11,7 @@ node_modules/
 *.media/
 .ripple-store
 *.bin
+*.p12
+*.jks
+*.keystore
+*.apk
