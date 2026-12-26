@@ -1,3 +1,4 @@
+import {mediaStore} from './media.mjs';
 import {installStories} from './stories.mjs';
 import {installCalls} from './calls.mjs';
 import { createServer } from 'node:http';
@@ -119,7 +120,7 @@ function archiveLegacyOrphans(db) {
   return archive;
 }
 
-export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now} = {}) {
+export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now, mediaDir = file === ":memory:" ? undefined : process.env.MEDIA_DIR} = {}) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
   db.exec([
@@ -127,8 +128,8 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
     'CREATE TABLE IF NOT EXISTS retired_names (digest TEXT PRIMARY KEY)',
     'CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, name TEXT REFERENCES users, expires INTEGER NOT NULL)',
     'CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, sender TEXT REFERENCES users, recipient TEXT REFERENCES users, body TEXT NOT NULL, sent INTEGER NOT NULL)',
-    'CREATE TABLE IF NOT EXISTS attachments (message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, mime TEXT NOT NULL, data BLOB NOT NULL)',
-    'CREATE TABLE IF NOT EXISTS avatars (owner TEXT PRIMARY KEY REFERENCES users(name), version TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS attachments (message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, mime TEXT NOT NULL, path TEXT NOT NULL, bytes INTEGER NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS avatars (owner TEXT PRIMARY KEY REFERENCES users(name), version TEXT NOT NULL, mime TEXT NOT NULL, path TEXT NOT NULL, bytes INTEGER NOT NULL)',
     'CREATE TABLE IF NOT EXISTS blocks (owner TEXT REFERENCES users(name), peer TEXT REFERENCES users(name), PRIMARY KEY(owner,peer), CHECK(owner<>peer))',
     'CREATE INDEX IF NOT EXISTS outgoing ON messages(sender,recipient,id)',
     'CREATE INDEX IF NOT EXISTS incoming ON messages(recipient,sender,id)'
@@ -206,7 +207,15 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
     if (sql('DELETE FROM users WHERE name=?').run(name).changes !== 1)
       throw new Error('Account deletion did not complete.');
   }
-  const stories = installStories(db,fail,storyClock);
+  db.exec(`CREATE TABLE IF NOT EXISTS stories (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
+    created INTEGER NOT NULL, expires INTEGER NOT NULL, meta TEXT NOT NULL,
+    path TEXT NOT NULL, bytes INTEGER NOT NULL
+  )`);
+  let media;
+  try { media = mediaStore(db,file,mediaDir,fail); }
+  catch (e) { db.close(); throw e; }
+  const stories = installStories(db,fail,storyClock,media);
   const limits = new Map();
   let uploads = 0;
   async function route(req) {
@@ -287,6 +296,7 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
         db.exec('ROLLBACK');
         throw error;
       }
+      media.clean();
       calls.revoke(me);
       limits.delete(id);
       return {deleted:true};
@@ -309,22 +319,25 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
     if (path === 'GET /avatar') {
       const name = url.searchParams.get('name');
       if (!name || status(me,name).unavailable) fail(404,'No picture.');
-      const picture = sql('SELECT mime,data FROM avatars WHERE owner=?').get(name);
+      const picture = sql('SELECT mime,path,bytes FROM avatars WHERE owner=?').get(name);
       if (!picture) fail(404,'No picture.');
-      return picture;
+      return media.read(picture);
     }
     if (path === 'POST /avatar/remove') {
       sql('DELETE FROM avatars WHERE owner=?').run(me);
+      media.clean();
       return {avatar:null};
+    }
+    function checkSession() {
+      if (!sql('SELECT 1 FROM sessions WHERE key=? AND name=? AND expires>?').get(key,me,Date.now()))
+        fail(401,'Sign in again.');
     }
     if (path === 'POST /stories') {
       if (uploads >= 3) fail(503,'Server busy. Please retry.');
       uploads++;
       try {
         const upload = await readMedia(req,false,true);
-        if (!sql('SELECT 1 FROM sessions WHERE key=? AND name=? AND expires>?').get(key,me,Date.now()))
-          fail(401,'Sign in again.');
-        return stories.post(me,upload);
+        return await stories.post(me,upload,checkSession);
       } finally { uploads--; }
     }
     if (url.pathname === '/stories' || url.pathname.startsWith('/stories/'))
@@ -335,8 +348,13 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
       try {
         const {mime,data} = await readMedia(req,true);
         const avatar = randomBytes(12).toString('hex');
-        sql('INSERT OR REPLACE INTO avatars(owner,version,mime,data) VALUES(?,?,?,?)').run(me,avatar,mime,data);
-        return {avatar};
+        return await media.save(data,path=>{
+          checkSession();
+          sql(`INSERT INTO avatars(owner,version,mime,path,bytes) VALUES(?,?,?,?,?)
+            ON CONFLICT(owner) DO UPDATE SET version=excluded.version,mime=excluded.mime,
+              path=excluded.path,bytes=excluded.bytes`).run(me,avatar,mime,path,data.length);
+          return {avatar};
+        });
       } finally {
         uploads--;
       }
@@ -355,10 +373,10 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
         WHERE id IN (SELECT max(id) FROM mine GROUP BY name) ORDER BY id DESC`).all(me,me,me));
     }
     if (req.method === 'GET' && /^\/media\/[0-9]+$/.test(url.pathname)) {
-      const file = sql(`SELECT mime,data,filename FROM messages JOIN attachments ON message_id=id
+      const file = sql(`SELECT mime,path,bytes,filename FROM messages JOIN attachments ON message_id=id
         WHERE id=? AND (sender=? OR recipient=?)`).get(url.pathname.slice(7),me,me);
       if (!file) fail(404, 'Attachment unavailable.');
-      return file;
+      return media.read(file);
     }
     const peer = url.searchParams.get('peer');
     if (!peer || peer === me || !sql('SELECT 1 FROM users WHERE name=?').get(peer))
@@ -372,7 +390,7 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
     if (path === 'GET /messages') {
       const before = Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
       if (!Number.isSafeInteger(before)) fail(400,'Invalid cursor.');
-      const messages = sql('SELECT id,sender,body,sent,mime,filename,encrypted,length(data) AS bytes FROM messages LEFT JOIN attachments ON message_id=id WHERE id<? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY id DESC LIMIT 50').all(before,me,peer,peer,me);
+      const messages = sql('SELECT id,sender,body,sent,mime,filename,encrypted,bytes FROM messages LEFT JOIN attachments ON message_id=id WHERE id<? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY id DESC LIMIT 50').all(before,me,peer,peer,me);
       return url.searchParams.has('details') ? {...status(me,peer),publicKey:identity(peer),messages} : messages;
     }
     requireOpen(me,peer);
@@ -385,17 +403,14 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
       try {
         const {body,mime,data,filename} = await readMedia(req);
         requireOpen(me,peer);
-        const sent = Date.now();
-        db.exec('BEGIN');
-        try {
+        return await media.save(data,path=>{
+          checkSession();
+          requireOpen(me,peer);
+          const sent = Date.now();
           const {lastInsertRowid:id} = sql('INSERT INTO messages(sender,recipient,body,sent,encrypted) VALUES(?,?,?,?,1)').run(me,peer,body,sent);
-          sql('INSERT INTO attachments(message_id,mime,data,filename) VALUES(?,?,?,?)').run(id,mime,data,filename);
-          db.exec('COMMIT');
+          sql('INSERT INTO attachments(message_id,mime,path,bytes,filename) VALUES(?,?,?,?,?)').run(id,mime,path,data.length,filename);
           return {id,sender:me,body,sent,encrypted:1,mime,filename,bytes:data.length};
-        } catch (err) {
-          db.exec('ROLLBACK');
-          throw err;
-        }
+        });
       } finally {
         uploads--;
       }
@@ -441,7 +456,7 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
     auth: key => sql('SELECT name FROM sessions WHERE key=? AND expires>?').get(key,Date.now())?.name,
     blocked: (me,peer) => status(me,peer).unavailable,
   });
-  server.on('close',()=>{ stories.close(); db.close(); });
+  server.on('close',()=>{ stories.close(); media.close(); db.close(); });
   return server;
 }
 

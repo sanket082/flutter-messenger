@@ -1,9 +1,5 @@
-export function installStories(db, fail, clock) {
+export function installStories(db, fail, clock, media) {
   db.exec(`
-    CREATE TABLE IF NOT EXISTS stories (
-      id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
-      created INTEGER NOT NULL, expires INTEGER NOT NULL, meta TEXT NOT NULL, data BLOB NOT NULL
-    );
     CREATE INDEX IF NOT EXISTS story_expiry ON stories(expires);
     CREATE TABLE IF NOT EXISTS story_access (
       story TEXT REFERENCES stories(id) ON DELETE CASCADE,
@@ -18,7 +14,9 @@ export function installStories(db, fail, clock) {
     END;
   `);
   const sql = query => db.prepare(query);
-  const purge = () => sql('DELETE FROM stories WHERE expires<=?').run(clock());
+  const purge = () => {
+    if (sql('DELETE FROM stories WHERE expires<=?').run(clock()).changes) media.clean();
+  };
   purge();
   const timer = setInterval(() => {
     try { purge(); } catch (error) { console.error('Story cleanup failed',error.code); }
@@ -34,7 +32,7 @@ export function installStories(db, fail, clock) {
         OR (owner=name AND peer=?)) ORDER BY name`).all(me,me,me,me);
   }
 
-  function post(me, {form,data}) {
+  function post(me, {form,data}, checkSession) {
     const id = form.get('id'), meta = form.get('meta');
     let keys;
     try { keys = JSON.parse(form.get('keys')); } catch { fail(400,'Invalid audience.'); }
@@ -44,23 +42,19 @@ export function installStories(db, fail, clock) {
         Object.keys(keys).length > 501 ||
         Object.values(keys).some(k => typeof k !== 'string' || !/^[A-Za-z0-9+/]{80}$/.test(k)))
       fail(400,'Invalid encrypted story.');
-    const now = clock();
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    return media.save(data,path=>{
+      checkSession();
+      const now = clock();
       const eligible = new Set(audience(me).map(row=>row.name));
       if (!sql('SELECT 1 FROM identities WHERE owner=?').get(me) ||
           Object.keys(keys).some(name=>name!==me && !eligible.has(name)))
         fail(409,'Your audience changed. Reopen the story editor.');
-      if (!sql('INSERT OR IGNORE INTO stories VALUES(?,?,?,?,?,?)')
-          .run(id,me,now,now+86400000,meta,data).changes) fail(409,'Story already posted.');
+      if (!sql('INSERT OR IGNORE INTO stories(id,owner,created,expires,meta,path,bytes) VALUES(?,?,?,?,?,?,?)')
+          .run(id,me,now,now+86400000,meta,path,data.length).changes) fail(409,'Story already posted.');
       const add = sql('INSERT INTO story_access(story,viewer,wrapped) VALUES(?,?,?)');
       for (const [name,wrapped] of Object.entries(keys)) add.run(id,name,wrapped);
-      db.exec('COMMIT');
       return {id};
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
+    });
   }
 
   function read(me, path) {
@@ -80,7 +74,7 @@ export function installStories(db, fail, clock) {
       WHERE id=? AND viewer=? AND expires>?`).get(id,me,now);
     if (!story) missing();
     if (method==='GET' && !action)
-      return {mime:'application/octet-stream',data:sql('SELECT data FROM stories WHERE id=?').get(id).data};
+      return media.read({mime:'application/octet-stream',...sql('SELECT path,bytes FROM stories WHERE id=?').get(id)});
     if (method==='POST' && action==='seen' && story.owner!==me) {
       sql('UPDATE story_access SET viewed=? WHERE story=? AND viewer=? AND viewed IS NULL').run(now,id,me);
       return {ok:true};
@@ -90,6 +84,7 @@ export function installStories(db, fail, clock) {
       return sql('SELECT viewer,viewed FROM story_access WHERE story=? AND viewed IS NOT NULL ORDER BY viewed DESC').all(id);
     if (method==='POST' && action==='delete') {
       sql('DELETE FROM stories WHERE id=?').run(id);
+      media.clean();
       return {deleted:true};
     }
     missing();

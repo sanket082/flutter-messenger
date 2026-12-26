@@ -7,3 +7,7 @@ build/
 .env
 .DS_Store
 node_modules/
+
+*.media/
+.ripple-store
+*.bin

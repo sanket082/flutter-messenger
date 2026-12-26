@@ -146,6 +146,26 @@ The API test uses a temporary in-memory database. It covers registration, duplic
 
 This is a local development project. Only the web runner is included. There is no password recovery or push notification service. The SQLite file contains account metadata and any pre-upgrade plaintext history. Keep it private. Before a public deployment, add HTTPS, abuse controls and database backups.
 
+## Private media storage and upgrades
+
+The API stores files in `ripple.sqlite.media` beside `ripple.sqlite` by default. The `attachments`, `avatars` and `stories` tables contain relative `path` and `bytes` columns. Random .bin filenames keep original names out of the filesystem. Chat attachments and stories retain their encryption. Avatars and older unencrypted uploads remain readable on disk. Keep this directory private and outside the web server's document root. Only the API should serve these files.
+
+**Before upgrading on Windows**, stop the API, close database editors, and run these commands in the existing project directory. The backup command below is for an existing SQLite installation before its first media migration.
+
+```powershell
+if (!(Test-Path .\ripple.sqlite)) { throw 'Locate your existing database first.' }
+node -e "const {DatabaseSync,backup}=require('node:sqlite'); const db=new DatabaseSync('ripple.sqlite',{readOnly:true}); backup(db,'ripple.sqlite.before-media-'+Date.now()).then(()=>console.log('Backup complete')).finally(()=>db.close())"
+if ($LASTEXITCODE -ne 0) { throw 'Backup failed' }
+git pull --ff-only
+node .\server\api.mjs
+```
+
+The first startup copies and verifies existing media, including archived attachments and avatars, before dropping each table's binary column. Allow space for the copies and SQLite's temporary journal. Migration can take time. If interrupted, keep the same database and media folder and restart. Completed tables stay migrated. SQLite may retain free pages, so its file size may initially look unchanged.
+
+To use an external SSD, set `$env:MEDIA_DIR = 'D:\RippleMedia'` in PowerShell or `export MEDIA_DIR=/mnt/ssd/ripple-media` on Linux **before starting the API**. Use a dedicated directory per database and one API process. Set the same location every time. To move it later, stop the API and copy the entire existing folder, including the hidden `.ripple-store` marker, before changing the setting. Startup checks that the marker matches the database.
+
+**After upgrading**, stop the API and back up the SQLite database, its WAL and SHM files if present, and the full matching media directory together. Restore them as a set. Do not rely on a database-only backup. Replacing or removing an avatar, deleting an account or story, and story expiration queue the related files for removal after the database change succeeds. Failed removals retry every minute and on restart.
+
 ## Photos, videos and documents
 
 Open a chat, select **Attach image, video or document**, choose a file, and optionally add a caption. Press **Send** to upload. Use **Remove attachment** to cancel before sending.
@@ -153,7 +173,7 @@ Open a chat, select **Attach image, video or document**, choose a file, and opti
 - Send one JPEG, PNG or WebP image up to 8 MiB, or one MP4 or WebM video up to 25 MiB. Tap an image to zoom. Select **Open video** to download it and use the browser's playback controls. Playback depends on browser codec support. The server does not transcode or strip metadata.
 - Uploads use authenticated multipart requests. Only the two participants can fetch an attachment by message ID. Chat polling returns metadata, and the app fetches images as they appear and videos on demand.
 - Deploy the updated API and Flutter build together. The API creates the attachments table in the existing SQLite database on startup. Keep the same database working directory. Allow at least 26 MiB per request through any reverse proxy.
-- New files are stored as encrypted SQLite BLOBs. Back up the database, monitor available disk space and set storage quotas before opening registration to the public. The server enforces an overall ciphertext size limit. It cannot scan or validate encrypted file contents.
+- The server saves encrypted chat files on disk. Back up the database and media folder together, monitor available disk space and set storage quotas before opening registration to the public. The server enforces an overall ciphertext size limit. It cannot scan or validate encrypted file contents.
 
 - Documents support PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), and UTF-8 TXT or CSV up to 15 MiB each. Select the file, add an optional caption and press **Send**. Select **Download** in the conversation to save a copy. Filenames are sanitized. Format checks do not scan for malware. Only open files from people you trust.
 
@@ -169,7 +189,7 @@ Back up the database before upgrading. The API makes the email column optional w
 
 Open **My profile → Delete account**, enter your current password and select **Delete permanently**. Cancel to keep the account unchanged.
 
-Deletion signs you out on every device. It removes your login, profile picture, blocks and all conversations involving you, including messages and attachments from both participants. The database removes both sent and received messages, attachments, public keys, sessions, profile pictures and block entries from active and associated recovery tables in a single transaction. If any step fails, all changes roll back. Other conversations are unaffected. The server keeps a hash of the retired username to prevent reuse. This action cannot be undone in the app. Existing backups and copies people have downloaded can still contain data.
+Deletion signs you out on every device. It removes your login, profile picture, blocks and all conversations involving you, including messages and attachments from both participants. The database removes both sent and received messages, attachments, public keys, sessions, profile pictures and block entries from active and associated recovery tables in a single transaction. A database failure rolls back the deletion. After commit, the API removes the associated files and retries failed removals. Other conversations are unaffected. The server keeps a hash of the retired username to prevent reuse. This action cannot be undone in the app. Existing backups and copies people have downloaded can still contain data.
 
 ## Windows startup error during the email migration
 

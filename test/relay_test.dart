@@ -56,9 +56,16 @@ void main() {
     expect((await a.readStory((await a.rows('stories')).single)).mime,'image/jpeg');
     final snapshot = await Process.run('node',['--input-type=module','-e','''
       import {DatabaseSync} from 'node:sqlite';
+      import {readFileSync} from 'node:fs';
+      import {join} from 'node:path';
       const db = new DatabaseSync(process.argv[1],{readOnly:true});
-      console.log(JSON.stringify(db.prepare('SELECT meta,hex(data) FROM stories').all()));
-      console.log(JSON.stringify(db.prepare('SELECT body,filename,hex(data) AS bytes FROM messages LEFT JOIN attachments ON message_id=id').all()));
+      for (const {path,bytes} of db.prepare('SELECT path,bytes FROM attachments UNION ALL SELECT path,bytes FROM stories').all()) {
+        const data = readFileSync(join(process.argv[1]+'.media',path));
+        if (data.length !== bytes) throw new Error('Incorrect file size');
+        console.log(data.toString('hex').toUpperCase());
+      }
+      console.log(JSON.stringify(db.prepare('SELECT meta,path,bytes FROM stories').all()));
+      console.log(JSON.stringify(db.prepare('SELECT body,filename,path,bytes FROM messages LEFT JOIN attachments ON message_id=id').all()));
     ''','${tmp.path}/relay.sqlite']);
     expect(snapshot.exitCode,0);
     expect(snapshot.stdout,isNot(contains('private')));

@@ -1,3 +1,5 @@
+import {readFileSync,readdirSync,existsSync,writeFileSync} from 'node:fs';
+const filesIn = dir => readdirSync(dir).filter(n=>n.endsWith('.bin')).sort();
 import {randomBytes} from 'node:crypto';
 // Opaque wire fixtures. Flutter tests exercise the actual encryption.
 const publicKey = () => randomBytes(32).toString('base64');
@@ -152,6 +154,12 @@ test('documents, profile privacy and independent blocks survive restart',async t
   const media='media?peer=bob';
   await request('avatar',a,doc,415);
   await request('avatar',a,image);
+  const root=join(dir,'test.sqlite.media');
+  const original=filesIn(root);
+  assert.equal(original.length,1);
+  await request('avatar',a,image);
+  assert.equal(filesIn(root).length,1);
+  assert.ok(!existsSync(join(root,original[0])));
   const picture='avatar?name=alice';
   assert.equal((await request(picture,b)).headers.get('content-type'),'image/png');
   await request(picture,'',undefined,401);
@@ -184,7 +192,9 @@ test('documents, profile privacy and independent blocks survive restart',async t
   await request(media,a,doc,403);
   await request('unblock?peer=alice',b,{});
   await request(media,a,doc);
+  assert.equal(filesIn(root).length,3);
   await request('avatar/remove',a,{});
+  assert.equal(filesIn(root).length,2);
   await request(picture,b,undefined,404);
 });
 
@@ -273,6 +283,10 @@ test('self-deletion requires password and confirmation and removes only related 
   assert.equal((await call('messages?peer=alice',b)).length,2);
   const unrelated=await call('media?peer=carol',b,packet());
   const fixture=new DatabaseSync(path);
+  const root=path+'.media';
+  const before=filesIn(root);
+  assert.equal(before.length,3);
+  const keep=fixture.prepare('SELECT path FROM attachments WHERE message_id=?').get(unrelated.id).path;
   fixture.exec(`
     CREATE TABLE recovery_messages AS SELECT * FROM messages WHERE 0;
     CREATE TABLE recovery_attachments AS SELECT * FROM attachments WHERE 0;
@@ -284,9 +298,9 @@ test('self-deletion requires password and confirmation and removes only related 
       (${unrelated.id},'missing','alice','received',1),
       (1234,'alice','missing','sent',2),
       (${attachment.id},'bob','missing','unrelated',3);
-    INSERT INTO recovery_attachments(message_id,mime,data) VALUES
-      (${unrelated.id},'image/png',X'01'),(1234,'image/png',X'02'),
-      (${attachment.id},'image/png',X'03');
+    INSERT INTO recovery_attachments(message_id,mime,path,bytes) VALUES
+      (${unrelated.id},'image/png','archived1',1),(1234,'image/png','archived2',1),
+      (${attachment.id},'image/png','archived3',1);
     CREATE TRIGGER fail_delete BEFORE DELETE ON users
       BEGIN SELECT RAISE(ABORT,'test rollback'); END;
   `);
@@ -297,6 +311,8 @@ test('self-deletion requires password and confirmation and removes only related 
     }
     assert.equal(fixture.prepare('SELECT count(*) AS n FROM retired_names').get().n,0);
     assert.equal(fixture.prepare('SELECT count(*) AS n FROM recovery_messages').get().n,3);
+    assert.deepEqual(filesIn(root),before);
+    assert.equal(fixture.prepare('SELECT count(*) AS n FROM media_cleanup').get().n,0);
     fixture.exec('DROP TRIGGER fail_delete');
   } finally { fixture.close(); }
   assert.deepEqual(await call(endpoint,a,{name:'bob',password,confirm:true}),{deleted:true});
@@ -310,6 +326,7 @@ test('self-deletion requires password and confirmation and removes only related 
   const db=new DatabaseSync(path,{readOnly:true});
   const values = query => db.prepare(query).all().map(row=>Object.values(row)[0]);
   assert.deepEqual(values('SELECT name FROM users ORDER BY name'),['bob','carol']);
+  assert.deepEqual(filesIn(root),[keep]);
   assert.deepEqual(values('SELECT message_id FROM attachments'),[unrelated.id]);
   assert.deepEqual(values('SELECT message_id FROM recovery_attachments'),[attachment.id]);
   assert.deepEqual(values('SELECT body FROM recovery_messages'),['unrelated']);
@@ -364,20 +381,27 @@ test('legacy email migration preserves disconnected records without reassigning 
     assert.deepEqual(values('SELECT name FROM recovery_sessions'),['gone']);
     assert.deepEqual(values('SELECT body FROM messages'),['keep']);
     assert.deepEqual(values('SELECT body FROM recovery_messages ORDER BY id'),['old','archive']);
-    assert.deepEqual(values('SELECT hex(data) FROM attachments'),['AA']);
-    assert.deepEqual(values('SELECT hex(data) FROM recovery_attachments ORDER BY message_id'),['BB','CC']);
+    const contents = table => values('SELECT path FROM '+table).map(path=>
+      readFileSync(join(file+'.media',path)).toString('hex').toUpperCase());
+    assert.equal(filesIn(file+'.media').length,4);
+    assert.deepEqual(contents('attachments'),['AA']);
+    assert.deepEqual(contents('recovery_attachments ORDER BY message_id'),['BB','CC']);
     assert.deepEqual(values('SELECT peer FROM recovery_blocks'),['gone']);
     assert.deepEqual(values('SELECT peer FROM blocks'),['alice']);
-    assert.deepEqual(values('SELECT hex(data) FROM recovery_avatars'),['DD']);
+    assert.deepEqual(contents('recovery_avatars'),['DD']);
     assert.equal(check.prepare('PRAGMA table_info(users)').all().find(c=>c.name==='email').notnull,0);
   } finally { check.close(); }
 });
 
 test('stories enforce the selected audience, unique views, blocks, expiry and deletion', async t => {
   let now = Date.now();
-  const api = messenger(':memory:',{storyClock:()=>now}).listen(0,'127.0.0.1');
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const root=mkdtempSync(join(tmpdir(),'ripple-stories-'));
+  const api = messenger(':memory:',{storyClock:()=>now,mediaDir:root}).listen(0,'127.0.0.1');
   await once(api,'listening');
-  t.after(()=>api.close());
+  t.after(async()=>{api.close();await once(api,'close');rmSync(root,{recursive:true,force:true});});
   async function call(token,path,data,status=200) {
     const form = data instanceof FormData;
     const res = await fetch('http://127.0.0.1:'+api.address().port+'/'+path,{
@@ -421,6 +445,7 @@ test('stories enforce the selected audience, unique views, blocks, expiry and de
   await call(b,first+'/seen',{});
   assert.deepEqual(await call(a,first+'/viewers'),[{viewer:'bob',viewed:now}]);
   await call(a,first+'/delete',{});
+  assert.deepEqual(filesIn(root),[]);
   await call(b,first,undefined,404);
   const second=await post();
   await call(b,'block?peer=alice',{});
@@ -434,4 +459,51 @@ test('stories enforce the selected audience, unique views, blocks, expiry and de
   const fourth=await post();
   await call(a,'account/delete',{password:'test-pass',confirm:true});
   await call(b,fourth,undefined,404);
+  assert.deepEqual(filesIn(root),[]);
+});
+
+test('story migration rolls back safely, retries and cleans expired and interrupted files',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const dir=mkdtempSync(join(tmpdir(),'ripple-story-migration-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'test.sqlite'), root=join(dir,'external');
+  const db=new DatabaseSync(file);
+  db.exec(`CREATE TABLE users(name TEXT PRIMARY KEY,email TEXT UNIQUE,salt TEXT NOT NULL,password BLOB NOT NULL);
+    INSERT INTO users VALUES('alice',NULL,'salt',X'AA');
+    CREATE TABLE stories(id TEXT PRIMARY KEY,owner TEXT REFERENCES users(name) ON DELETE CASCADE,
+      created INTEGER,expires INTEGER,meta TEXT,data BLOB NOT NULL);
+    INSERT INTO stories VALUES('s','alice',1,1000,'caption',X'000102FF');
+    CREATE TABLE story_access(story TEXT REFERENCES stories(id) ON DELETE CASCADE,
+      viewer TEXT REFERENCES users(name) ON DELETE CASCADE,wrapped TEXT,viewed INTEGER,PRIMARY KEY(story,viewer));
+    INSERT INTO story_access VALUES('s','alice','wrap',NULL);
+    CREATE TRIGGER simulate_error BEFORE UPDATE ON stories BEGIN SELECT RAISE(ABORT,'migration failed'); END;`);
+  assert.throws(()=>messenger(file,{mediaDir:root}),/migration failed/);
+  assert.deepEqual(filesIn(root),[]);
+  assert.equal(db.prepare('SELECT hex(data) AS value FROM stories').get().value,'000102FF');
+  db.exec('DROP TRIGGER simulate_error');
+  async function start(now) {
+    const server=messenger(file,{mediaDir:root,storyClock:()=>now}).listen(0,'127.0.0.1');
+    await once(server,'listening');
+    server.close();
+    await once(server,'close');
+  }
+  await start(500);
+  const row=db.prepare('SELECT path,bytes FROM stories').get();
+  assert.equal(row.bytes,4);
+  assert.deepEqual(readFileSync(join(root,row.path)),Buffer.from([0,1,2,255]));
+  assert.equal(db.prepare('SELECT wrapped FROM story_access').get().wrapped,'wrap');
+  assert.throws(()=>messenger(file,{mediaDir:join(dir,'wrong')}),/matching folder/);
+  const abandoned='a'.repeat(48)+'.bin';
+  writeFileSync(join(root,abandoned),'partial');
+  db.prepare('INSERT INTO media_cleanup VALUES(?,1)').run(abandoned);
+  await start(700);
+  assert.deepEqual(filesIn(root),[row.path]);
+  await start(1000);
+  assert.deepEqual(filesIn(root),[]);
+  assert.deepEqual(db.prepare('SELECT * FROM story_access').all(),[]);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+  db.close();
 });
