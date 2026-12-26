@@ -2,6 +2,14 @@
 
 A simple Flutter web messenger with a local Node.js API. Register with a unique username and password, then search for another username to start a one-to-one conversation.
 
+## Stories
+
+Open **My profile → Add story**, choose a photo (JPEG, PNG or WebP up to 8 MiB) or video (MP4 or WebM up to 25 MiB), and optionally add a caption. Select up to 500 people from existing chats with registered keys. The selection starts empty. **Post for me only** keeps it private. Repeat to add more items, each with its own audience and 24-hour lifetime.
+
+Open a story circle above the inbox to watch. A colored ring marks unseen items. Photos advance after six seconds and videos start muted when the browser permits it. Use the arrows to navigate. Open **My story** to see who viewed each item or delete it early. Opening a story sends a view receipt to the author. Blocking in either direction removes access to previous stories, even after unblocking.
+
+Deploy both the API and web build together. Startup adds the stories and story_access tables automatically. The browser encrypts the media and caption with a fresh key and wraps that key separately for each viewer and the author. The API sees membership, times, sizes and view receipts. Stories use the same device backup and contact verification as chat. The server rejects expired reads immediately and removes expired rows on startup and every minute. Account deletion also removes the author's stories and the account's access records. Expiration cannot erase screenshots, downloaded copies or database backups.
+
 ## End-to-end encryption
 
 Deploy the updated API and web app together over HTTPS (localhost works for development). Sign in on each account to register its public key. Sending stays disabled until both accounts have keys. Older clients cannot send plaintext messages to this API.

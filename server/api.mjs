@@ -1,3 +1,4 @@
+import {installStories} from './stories.mjs';
 import {installCalls} from './calls.mjs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
@@ -54,8 +55,8 @@ function envelope(body) {
   return body;
 }
 
-async function readMedia(req, avatar = false) {
-  const bytes = await readBytes(req, (avatar ? 2 : 25) * MiB + 16384);
+async function readMedia(req, avatar = false, story = false) {
+  const bytes = await readBytes(req, (avatar ? 2 : 25) * MiB + (story ? 65536 : 16384));
   let form;
   try {
     form = await new Response(bytes, {headers: {'content-type': req.headers['content-type']}}).formData();
@@ -75,6 +76,7 @@ async function readMedia(req, avatar = false) {
   if (file.name !== 'sealed.bin' || data.length < 29)
     fail(415,'Encrypted attachment required.');
   if (data.length > 25 * MiB + 28) fail(413,'File exceeds 25 MiB.');
+  if (story) return {form,data};
   return {body:envelope(form.get('body')), mime:'application/octet-stream', data, filename:null};
 }
 
@@ -117,7 +119,7 @@ function archiveLegacyOrphans(db) {
   return archive;
 }
 
-export function messenger(file = 'ripple.sqlite', {ringMs} = {}) {
+export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now} = {}) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;');
   db.exec([
@@ -204,6 +206,7 @@ export function messenger(file = 'ripple.sqlite', {ringMs} = {}) {
     if (sql('DELETE FROM users WHERE name=?').run(name).changes !== 1)
       throw new Error('Account deletion did not complete.');
   }
+  const stories = installStories(db,fail,storyClock);
   const limits = new Map();
   let uploads = 0;
   async function route(req) {
@@ -314,6 +317,18 @@ export function messenger(file = 'ripple.sqlite', {ringMs} = {}) {
       sql('DELETE FROM avatars WHERE owner=?').run(me);
       return {avatar:null};
     }
+    if (path === 'POST /stories') {
+      if (uploads >= 3) fail(503,'Server busy. Please retry.');
+      uploads++;
+      try {
+        const upload = await readMedia(req,false,true);
+        if (!sql('SELECT 1 FROM sessions WHERE key=? AND name=? AND expires>?').get(key,me,Date.now()))
+          fail(401,'Sign in again.');
+        return stories.post(me,upload);
+      } finally { uploads--; }
+    }
+    if (url.pathname === '/stories' || url.pathname.startsWith('/stories/'))
+      return stories.read(me,path);
     if (path === 'POST /avatar') {
       if (uploads >= 3) fail(503,'Server busy. Please retry.');
       uploads++;
@@ -426,7 +441,7 @@ export function messenger(file = 'ripple.sqlite', {ringMs} = {}) {
     auth: key => sql('SELECT name FROM sessions WHERE key=? AND expires>?').get(key,Date.now())?.name,
     blocked: (me,peer) => status(me,peer).unavailable,
   });
-  server.on('close',()=>db.close());
+  server.on('close',()=>{ stories.close(); db.close(); });
   return server;
 }
 

@@ -162,3 +162,53 @@ class Conversation {
     return message;
   }
 }
+
+const storyTypes = ['image/jpeg','image/png','image/webp','video/mp4','video/webm'];
+typedef StoryMedia = ({String mime, String caption, Uint8List bytes});
+
+extension StoryKeys on Identity {
+  Future<SecretKey> _storyKey(String contact, String remote) async {
+    if (contact != name) return (await connect(contact,remote))._key;
+    if (remote != publicKey) throw KeyProblem('Wrong story key.');
+    // Keep the author's copy recoverable from their existing chat backup.
+    return Hkdf(hmac:Hmac.sha256(),outputLength:32).deriveKey(
+      secretKey:SecretKey(await _pair.extractPrivateKeyBytes()),
+      nonce:base64Decode(publicKey),info:_json(['ripple-story-self-v1',name]));
+  }
+
+  Future<({Map<String,String> fields, Uint8List file})> sealStory(
+      StoryMedia media, Map<String,String> audience) async {
+    if (!storyTypes.contains(media.mime) || media.caption.runes.length > 280 ||
+        media.bytes.isEmpty || audience.length > 500 || audience.containsKey(name)) {
+      throw KeyProblem('Invalid story or audience.');
+    }
+    final id = _random(16).map((b)=>b.toRadixString(16).padLeft(2,'0')).join();
+    final raw = _random(32);
+    final key = SecretKey(raw);
+    final keys = <String,String>{};
+    for (final entry in {name:publicKey,...audience}.entries) {
+      final wrapping = await _storyKey(entry.key,entry.value);
+      keys[entry.key] = base64Encode(await _seal(raw,wrapping,
+          _json(['ripple-story-key-v1',id,name,entry.key])));
+    }
+    final meta = await _seal(_json([media.mime,media.caption]),key,
+        _json(['ripple-story-meta-v1',id,name]));
+    final file = await _seal(media.bytes,key,_json(['ripple-story-file-v1',id,name]));
+    return (fields:{'id':id,'keys':jsonEncode(keys),'meta':base64Encode(meta)},file:file);
+  }
+
+  Future<StoryMedia> openStory(Map<String,dynamic> row, Uint8List file) async {
+    final String id = row['id'], owner = row['owner'];
+    final wrapping = await _storyKey(owner,row['publicKey']);
+    final key = SecretKey(await _open(base64Decode(row['wrapped']),wrapping,
+        _json(['ripple-story-key-v1',id,owner,name])));
+    final meta = jsonDecode(utf8.decode(await _open(base64Decode(row['meta']),key,
+        _json(['ripple-story-meta-v1',id,owner]))));
+    final String mime = meta[0], caption = meta[1];
+    if (!storyTypes.contains(mime) || caption.runes.length > 280) {
+      throw KeyProblem('Unsupported story.');
+    }
+    final bytes = await _open(file,key,_json(['ripple-story-file-v1',id,owner]));
+    return (mime:mime,caption:caption,bytes:bytes);
+  }
+}

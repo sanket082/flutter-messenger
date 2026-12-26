@@ -6,7 +6,8 @@ import 'package:web/web.dart' as web;
 class Movie extends StatefulWidget {
   final Uint8List data;
   final String mime;
-  const Movie(this.data, this.mime, {super.key});
+  final VoidCallback? onEnded;
+  const Movie(this.data, this.mime, {super.key, this.onEnded});
   @override
   State<Movie> createState() => _MovieState();
 }
@@ -29,6 +30,11 @@ class _MovieState extends State<Movie> {
       final player = element as web.HTMLVideoElement;
       video = player;
       player.controls = true;
+      if (widget.onEnded != null) {
+        player.muted = true;
+        player.autoplay = true;
+        player.onEnded.listen((_) { if (mounted) widget.onEnded?.call(); });
+      }
       player.playsInline = true;
       player.style.width = '100%';
       player.style.height = '100%';

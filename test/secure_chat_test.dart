@@ -1,9 +1,26 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ripple_chat/secure_chat.dart';
 
 void main() {
+  test('stories bind each key to the viewer, story and media', () async {
+    final a = await Identity.unlock('poster','test',iterations:10);
+    final b = await Identity.unlock('viewer','test',iterations:10);
+    final sealed = await a.sealStory((mime:'video/mp4',bytes:Uint8List.fromList([1,2,3]),
+        caption:'summer'),{'viewer':b.publicKey});
+    final keys = jsonDecode(sealed.fields['keys']!);
+    final row = <String,dynamic>{...sealed.fields,'owner':a.name,
+      'publicKey':a.publicKey,'wrapped':keys['viewer']};
+    expect((await b.openStory(row,sealed.file)).caption,'summer');
+    expect((await a.openStory({...row,'wrapped':keys['poster']},sealed.file)).bytes,[1,2,3]);
+    await expectLater(b.openStory({...row,'id':'other'},sealed.file),throwsA(anything));
+    await expectLater(b.openStory({...row,'wrapped':keys['poster']},sealed.file),throwsA(anything));
+    sealed.file[0] ^= 1;
+    await expectLater(b.openStory(row,sealed.file),throwsA(anything));
+  });
+
   test('browser backup uses the production password work factor', () async {
     final identity = await Identity.unlock('browser_user','sample password');
     identity.save();

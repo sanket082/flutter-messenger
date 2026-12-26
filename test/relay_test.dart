@@ -45,9 +45,19 @@ void main() {
     expect(file['filename'],'private.txt');
     expect(utf8.decode(await b.download(file)),'private file');
     expect((await receiving.decrypt(rows.last))['body'],'private text');
+    final contacts = await a.rows('stories/audience');
+    await a.postStory((mime:'image/jpeg',bytes:utf8.encode('private photo'),caption:'private caption'),
+        {'bravo':contacts.single['publicKey']});
+    final stories = await b.rows('stories');
+    expect(jsonEncode(stories),isNot(contains('private')));
+    final story = await b.readStory(stories.single);
+    expect(utf8.decode(story.bytes),'private photo');
+    expect(story.caption,'private caption');
+    expect((await a.readStory((await a.rows('stories')).single)).mime,'image/jpeg');
     final snapshot = await Process.run('node',['--input-type=module','-e','''
       import {DatabaseSync} from 'node:sqlite';
       const db = new DatabaseSync(process.argv[1],{readOnly:true});
+      console.log(JSON.stringify(db.prepare('SELECT meta,hex(data) FROM stories').all()));
       console.log(JSON.stringify(db.prepare('SELECT body,filename,hex(data) AS bytes FROM messages LEFT JOIN attachments ON message_id=id').all()));
     ''','${tmp.path}/relay.sqlite']);
     expect(snapshot.exitCode,0);

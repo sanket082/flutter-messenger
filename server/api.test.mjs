@@ -372,3 +372,66 @@ test('legacy email migration preserves disconnected records without reassigning 
     assert.equal(check.prepare('PRAGMA table_info(users)').all().find(c=>c.name==='email').notnull,0);
   } finally { check.close(); }
 });
+
+test('stories enforce the selected audience, unique views, blocks, expiry and deletion', async t => {
+  let now = Date.now();
+  const api = messenger(':memory:',{storyClock:()=>now}).listen(0,'127.0.0.1');
+  await once(api,'listening');
+  t.after(()=>api.close());
+  async function call(token,path,data,status=200) {
+    const form = data instanceof FormData;
+    const res = await fetch('http://127.0.0.1:'+api.address().port+'/'+path,{
+      headers:{authorization:'Bearer '+token,...(!form && {'content-type':'application/json'})},
+      method:data?'POST':'GET',body:form?data:JSON.stringify(data)
+    });
+    assert.equal(res.status,status,path);
+    return res.headers.get('content-type')==='application/octet-stream' ?
+      Buffer.from(await res.arrayBuffer()) : res.json();
+  }
+  async function account(name) {
+    const {token} = await call('','signup',{name,password:'test-pass'});
+    await call(token,'keys',{publicKey:publicKey()});
+    return token;
+  }
+  const a=await account('alice'), b=await account('bob'), c=await account('carol');
+  const bytes=randomBytes(100);
+  async function post(status=200) {
+    const form=packet();
+    form.set('file',new Blob([bytes]),'sealed.bin');
+    const id=randomBytes(16).toString('hex');
+    form.set('id',id);
+    form.set('meta',randomBytes(80).toString('base64'));
+    form.set('keys',JSON.stringify({alice:randomBytes(60).toString('base64'),bob:randomBytes(60).toString('base64')}));
+    await call(a,'stories',form,status);
+    return 'stories/'+id;
+  }
+  await post(409);
+  await call(a,'messages?peer=bob',{body:sealed()});
+  await call(c,'messages?peer=alice',{body:sealed()});
+  assert.deepEqual((await call(a,'stories/audience')).map(x=>x.name),['bob','carol']);
+  const first=await post();
+  assert.deepEqual(await call(c,'stories'),[]);
+  await call(c,first,undefined,404);
+  await call('',first,undefined,401);
+  assert.deepEqual(await call(b,first),bytes);
+  await call(b,first+'/viewers',undefined,404);
+  await call(b,first+'/delete',{},404);
+  assert.deepEqual(await call(a,first+'/viewers'),[]);
+  await call(b,first+'/seen',{});
+  await call(b,first+'/seen',{});
+  assert.deepEqual(await call(a,first+'/viewers'),[{viewer:'bob',viewed:now}]);
+  await call(a,first+'/delete',{});
+  await call(b,first,undefined,404);
+  const second=await post();
+  await call(b,'block?peer=alice',{});
+  await post(409);
+  await call(b,'unblock?peer=alice',{});
+  await call(b,second,undefined,404);
+  const third=await post();
+  now+=86400000;
+  assert.deepEqual(await call(a,'stories'),[]);
+  await call(b,third,undefined,404);
+  const fourth=await post();
+  await call(a,'account/delete',{password:'test-pass',confirm:true});
+  await call(b,fourth,undefined,404);
+});

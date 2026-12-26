@@ -54,6 +54,7 @@ void main() {
           return ok({'deleted':true});
         case '/calls/missed':
           return ok({'count':0});
+        case '/stories':
         case '/calls':
           return ok([]);
         case '/profile':
@@ -123,6 +124,7 @@ void main() {
     await tester.tap(find.byTooltip('My profile'));
     await tester.pumpAndSettle();
     expect(find.text('Upload picture'), findsOneWidget);
+    expect(find.text('Add story'), findsOneWidget);
     expect(find.text('Blocked users'), findsOneWidget);
     await tester.ensureVisible(find.text('Delete account'));
     await tap('Delete account');

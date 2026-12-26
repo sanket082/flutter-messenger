@@ -146,4 +146,26 @@ class Api {
       throw Problem('Attachment authentication failed.');
     }
   }
+
+  Future<void> postStory(StoryMedia media, Map<String,String> audience) async {
+    final session = token;
+    final sealed = await identity!.sealStory(media,audience);
+    if (session.isEmpty || token != session) throw Problem('Sign in again.');
+    final upload = http.MultipartRequest('POST',Uri.parse('$endpoint/stories'))
+      ..fields.addAll(sealed.fields)
+      ..files.add(http.MultipartFile.fromBytes('file',sealed.file,filename:'sealed.bin'));
+    await _transfer(upload);
+  }
+
+  Future<StoryMedia> readStory(RowData row) async {
+    final session = token;
+    final path = 'stories/'+row['id'];
+    final response = await _transfer(http.Request('GET',Uri.parse('$endpoint/$path')));
+    if (session.isEmpty || token != session) throw Problem('Sign in again.');
+    try {
+      return await identity!.openStory(row,response.bodyBytes);
+    } catch (_) {
+      throw Problem('Could not decrypt this story.');
+    }
+  }
 }

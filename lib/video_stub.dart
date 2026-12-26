@@ -5,7 +5,8 @@ import 'package:flutter/widgets.dart';
 class Movie extends StatelessWidget {
   final Uint8List data;
   final String mime;
-  const Movie(this.data, this.mime, {super.key});
+  final VoidCallback? onEnded;
+  const Movie(this.data, this.mime, {super.key, this.onEnded});
   @override
   Widget build(BuildContext context) => const Text('Open Ripple in a browser to play video.');
 }

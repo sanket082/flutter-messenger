@@ -1,3 +1,4 @@
+import 'stories.dart';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:file_selector/file_selector.dart';
@@ -155,6 +156,7 @@ class _ProfileState extends State<Profile> {
             version = null;
           }), child: const Text('Remove picture')),
         if (busy) const LinearProgressIndicator(),
+        if (widget.api.identity != null) StoryStrip(widget.api, version, profile: true),
         const SizedBox(height: 24),
         ListTile(
           leading:const Icon(Icons.key),

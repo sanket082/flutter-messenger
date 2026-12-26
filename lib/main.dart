@@ -1,3 +1,4 @@
+import 'stories.dart';
 import 'calls.dart';
 import 'secure_chat.dart';
 import 'profile.dart';
@@ -168,6 +169,7 @@ class _InboxState extends State<Inbox> {
   int generation = 0;
   bool chatting = false, dismissed = false;
   RowData? profile;
+  int storyRevision = 0;
   int missed = 0;
 
   void listenForCalls() {
@@ -218,6 +220,7 @@ class _InboxState extends State<Inbox> {
       return;
     }
     if (mounted && widget.api.token.isNotEmpty) {
+      setState(() => storyRevision++);
       if (previousIdentity != widget.api.identity) listenForCalls();
       loadProfile();
       load();
@@ -300,6 +303,8 @@ class _InboxState extends State<Inbox> {
             suffixIcon: search.text.isEmpty ? null : IconButton(
               tooltip: 'Clear search', icon: const Icon(Icons.close),
               onPressed: () { search.clear(); changed(''); })))),
+        if (!looking && widget.api.identity != null && MediaQuery.sizeOf(context).height > 380)
+          StoryStrip(widget.api, profile?['avatar'], key: ValueKey(storyRevision)),
         if (widget.api.identity == null)
           TextButton(onPressed: showProfile, child: const Text('Chats locked · Restore key in My profile'))
         else if (profile != null && !dismissed)
