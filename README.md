@@ -2,6 +2,24 @@
 
 A simple Flutter web messenger with a local Node.js API. Register with a unique username and password, then search for another username to start a one-to-one conversation.
 
+## Android test APK
+
+In GitHub Actions, open **Portable Android APK**, choose a successful run and download **Ripple-Android**. Extract `Ripple.apk`. It bundles the Flutter web release in Android System WebView for Android 8.0 or later. Use an up-to-date WebView. The Node API, database and uploaded media stay on the server. The app does not need a separate Flutter web server.
+
+For a USB test on Windows, start `node server/api.mjs` in the project folder after installing dependencies. Use the default `WEB_ORIGIN` of `http://localhost:7357`. Connect an Android phone with USB debugging enabled and authorize your PC. In PowerShell, from the folder containing the extracted APK, run:
+
+```powershell
+$adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
+& $adb install .\Ripple.apk
+& $adb reverse tcp:8787 tcp:8787
+```
+
+Open Ripple and choose **Connect** with the default address. Repeat the reverse command after reconnecting. For independent use without USB, enter a trusted HTTPS API base URL including any API path. Its server must allow the app origin `http://localhost:7357` for HTTP and WebSocket requests. The app serves this origin internally from bundled assets. The current API allows a single origin. Press Android Back to change servers. Sign out before switching servers on a shared device.
+
+Use **My profile → Back up chat key** on your original browser before switching. Restore it in the app after signing in. Back up newly created keys before uninstalling. Calls require the app to be open. This test package has no background push service.
+
+The build uses JDK 17, Android platform and build tools 35, and Flutter stable. See `.github/workflows/apk.yml` and `portable/build.sh`. CI generates a disposable test signing key per build. Future test builds signed with another key require uninstalling the previous build, which removes its local data. For repeatable upgrades, build privately with a stable single-key keystore via `RIPPLE_KEYSTORE` and `RIPPLE_PASSWORD`, and increase the manifest version code. Keep credentials out of Git.
+
 ## Staying signed in
 
 Sign in once after deploying the updated API and web app. Reopening the same site in the same browser profile restores your account and previously unlocked chats. The app validates the session with the API first. Choose **Retry** if the server is temporarily offline. Each browser profile remembers one login per API endpoint. Use separate profiles to test two accounts. Use the same hostname and port on each visit.
@@ -150,7 +168,7 @@ The API test uses a temporary in-memory database. It covers registration, duplic
 
 ## Scope
 
-This is a local development project. Only the web runner is included. There is no password recovery or push notification service. The SQLite file contains account metadata and any pre-upgrade plaintext history. Keep it private. Before a public deployment, add HTTPS, abuse controls and database backups.
+This is a local development project. It includes a Flutter web runner and an Android test package. There is no password recovery or push notification service. The SQLite file contains account metadata and any pre-upgrade plaintext history. Keep it private. Before a public deployment, add HTTPS, abuse controls and database backups.
 
 ## Private media storage and upgrades
 
