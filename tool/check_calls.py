@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import time
+import tempfile
 import urllib.request
 from subprocess import Popen, PIPE
 from playwright.sync_api import sync_playwright
@@ -13,14 +14,14 @@ import {createServer} from 'node:http';
 import fs from 'node:fs';
 const api=messenger(':memory:').listen(0,'127.0.0.1',()=>console.log(api.address().port));
 createServer((req,res)=>{
-  if(req.url==='/probe.js'||req.url==='/calls.js'){
+  if(['/probe.js','/session.js','/calls.js'].includes(req.url)){
     res.setHeader('content-type','text/javascript');
-    res.end(fs.readFileSync(req.url==='/probe.js'?'build/probe.js':'web/calls.js'));
+    res.end(fs.readFileSync(req.url==='/probe.js'?'build/probe.js':'web'+req.url));
   } else if(req.url==='/calls.css'){
     res.setHeader('content-type','text/css');res.end(fs.readFileSync('web/calls.css'));
   } else {
     res.setHeader('content-type','text/html');
-    res.end('<link rel="stylesheet" href="calls.css"><script src="calls.js"></script><script defer src="probe.js"></script>');
+    res.end('<link rel="stylesheet" href="calls.css"><script src="session.js"></script><script src="calls.js"></script><script defer src="probe.js"></script>');
   }
 }).listen(7357,'127.0.0.1');
 """
@@ -63,6 +64,20 @@ def button(p,label):
 
 try:
     with sync_playwright() as pl:
+        with tempfile.TemporaryDirectory() as profile:
+            def restart(action):
+                ctx = pl.chromium.launch_persistent_context(profile, executable_path=shutil.which('google-chrome'))
+                try:
+                    p = ctx.new_page()
+                    p.goto('http://127.0.0.1:7357/')
+                    return p.evaluate('([base,action])=>probeSession(base,action)',[base,action])
+                finally:
+                    ctx.close()
+            remembered = restart('signup')
+            assert remembered and restart('restore') == remembered
+            assert restart('logout') == remembered
+            assert restart('restore') == ''
+            print('PASS persistent session across Chrome restarts and logout',flush=True)
         browser=pl.chromium.launch(executable_path=shutil.which('google-chrome'),args=[
             '--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream',
             '--autoplay-policy=no-user-gesture-required'])

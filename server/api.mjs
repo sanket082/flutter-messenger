@@ -259,6 +259,12 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
     const key = digest(/^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization)?.[1] ?? '');
     const me = sql('SELECT name FROM sessions WHERE key=? AND expires>?').get(key,Date.now())?.name;
     if (!me) fail(401, 'Please sign in again.');
+    if (path === 'POST /session') {
+      // Only persist sessions saved by the browser. Keep the existing schema
+      // and expiry checks for older clients and abandoned sign-ins.
+      sql('UPDATE sessions SET expires=? WHERE key=?').run(Number.MAX_SAFE_INTEGER,key);
+      return {name:me,publicKey:identity(me)};
+    }
     if (path === 'POST /keys') {
       const {publicKey} = await readBody(req);
       if (typeof publicKey !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(publicKey) ||

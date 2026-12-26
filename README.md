@@ -2,6 +2,12 @@
 
 A simple Flutter web messenger with a local Node.js API. Register with a unique username and password, then search for another username to start a one-to-one conversation.
 
+## Staying signed in
+
+Sign in once after deploying the updated API and web app. Reopening the same site in the same browser profile restores your account and previously unlocked chats. The app validates the session with the API first. Choose **Retry** if the server is temporarily offline. Each browser profile remembers one login per API endpoint. Use separate profiles to test two accounts. Use the same hostname and port on each visit.
+
+Ripple uses IndexedDB and a non-exportable Web Crypto key to encrypt the session token and unlocked chat key locally. It does not save your password. Anyone with access to that profile or code running on this site can use the session. Only stay signed in on trusted devices. **Sign out** removes the saved login and revokes the server session when online. Other devices keep their own sessions. Account deletion invalidates all sessions. Clearing browser data or closing a private session can remove local keys. Save your chat key backup first.
+
 ## Stories
 
 Open **My profile → Add story**, choose a photo (JPEG, PNG or WebP up to 8 MiB) or video (MP4 or WebM up to 25 MiB), and optionally add a caption. Select up to 500 people from existing chats with registered keys. The selection starts empty. **Post for me only** keeps it private. Repeat to add more items, each with its own audience and 24-hour lifetime.
@@ -128,7 +134,7 @@ Open http://localhost:7357 in a second tab. Select **New to Ripple? Sign up** in
 - Usernames are case-insensitive and use 3–24 ASCII letters, digits or underscores. Prefix search returns up to 25 other users. Sign in with your username and password. Existing accounts can also sign in with their original email address. New accounts do not store an email address.
 - The API stores accounts, messages and session records in `ripple.sqlite` in the current working directory. Install the WebSocket dependency with npm ci. Local calls need no cloud project.
 - Open chats poll every two seconds. The inbox polls every three seconds when search is empty. History loads in pages of 50.
-- Passwords use salted scrypt hashes. The client keeps its bearer token in memory, so reloading requires signing in again. Sessions expire after 24 hours. Sign out revokes the current session when the API is reachable.
+- Passwords use salted scrypt hashes. A saved browser session stays valid until sign-out, account deletion or server revocation. Older clients and unsaved sessions keep their 24-hour limit.
 - The server listens on 127.0.0.1:8787. To use different endpoints set the server's `WEB_ORIGIN` environment variable to the exact Flutter web origin and pass `--dart-define=API_URL=https://your-api.example.org` to Flutter, without a trailing slash.
 
 ## Checks
@@ -157,6 +163,7 @@ if (!(Test-Path .\ripple.sqlite)) { throw 'Locate your existing database first.'
 node -e "const {DatabaseSync,backup}=require('node:sqlite'); const db=new DatabaseSync('ripple.sqlite',{readOnly:true}); backup(db,'ripple.sqlite.before-media-'+Date.now()).then(()=>console.log('Backup complete')).finally(()=>db.close())"
 if ($LASTEXITCODE -ne 0) { throw 'Backup failed' }
 git pull --ff-only
+npm.cmd ci --ignore-scripts
 node .\server\api.mjs
 ```
 

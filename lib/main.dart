@@ -21,14 +21,35 @@ class Ripple extends StatefulWidget {
 class _RippleState extends State<Ripple> {
   late final Api api = widget.api ?? Api();
   final nav = GlobalKey<NavigatorState>();
+  bool restoring = true;
+  String? startupError;
 
   @override
   void initState() {
     super.initState();
+    restore();
+  }
+
+  Future<void> restore() async {
+    try {
+      await api.restoreSession();
+      if (!mounted) return;
+      api.expired = clear;
+      setState(() => restoring = false);
+    } on Problem catch (e) {
+      if (mounted) setState(() => startupError = e.message);
+    }
+  }
+
+  Future<void> clearSavedLogin() async {
+    await api.forgetSession();
+    if (!mounted) return;
     api.expired = clear;
+    setState(() => restoring = false);
   }
 
   void clear() {
+    unawaited(api.forgetSession());
     stopCalls();
     nav.currentState?.popUntil((r) => r.isFirst);
     setState(() {
@@ -60,7 +81,18 @@ class _RippleState extends State<Ripple> {
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
       ),
     ),
-    home: api.token.isEmpty
+    home: restoring
+        ? Scaffold(body: Center(child: startupError == null
+            ? const CircularProgressIndicator()
+            : Column(mainAxisSize: MainAxisSize.min, children: [
+                Text(startupError!),
+                FilledButton(onPressed: () {
+                  setState(() => startupError = null);
+                  restore();
+                }, child: const Text('Retry')),
+                TextButton(onPressed: clearSavedLogin, child: const Text('Sign out')),
+              ])))
+        : api.token.isEmpty
         ? Access(api, () => setState(() {}))
         : Inbox(api, clear),
   );
@@ -99,6 +131,15 @@ class _AccessState extends State<Access> {
       widget.api.token = result['token'];
       widget.api.expectedKey = result['publicKey'];
       await widget.api.unlock(password.text);
+      if (!mounted || widget.api.token.isEmpty) {
+        if (mounted) setState(() => busy = false);
+        return;
+      }
+      final saved = await widget.api.remember();
+      if (mounted && !saved && widget.api.token.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not keep you signed in. Check browser storage and the server.')));
+      }
       if (mounted) {
         setState(() => busy = false);
         widget.done();
@@ -287,11 +328,14 @@ class _InboxState extends State<Inbox> {
         IconButton(tooltip: 'My profile', onPressed: showProfile,
           icon: Avatar(widget.api, widget.api.name, profile?['avatar'], radius: 17)),
         IconButton(tooltip: 'Sign out', icon: const Icon(Icons.logout), onPressed: () async {
+          final api = widget.api;
+          final removing = api.forgetSession();
           try {
-            await widget.api.request('logout', {});
+            await api.request('logout', {});
           } on Problem catch (e) {
             if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
           }
+          await removing;
           if (mounted) widget.logout();
         }),
       ]),

@@ -56,7 +56,10 @@ test('accounts, search, private conversations and session revocation',async t=>{
   assert.equal((await call('inbox',b))[0].name,'alice');
   assert.deepEqual(await call(chat,c),[]);
   assert.deepEqual(await call('inbox',c),[]);
+  await call('session',null,{},401);
+  assert.deepEqual(await call('session',a,{}),{name:'alice',publicKey:original});
   await call('logout',a,{});
+  await call('session',a,{},401);
   await call(chat,a,undefined,401);
   const again=await call('login',null,{name:' ALICE ',password:'test-pass'});
   assert.deepEqual(await call(chat,again.token),[reply,first]);
@@ -264,6 +267,7 @@ test('self-deletion requires password and confirmation and removes only related 
   const credentials={name:'alice',password};
   const a=(await call('signup',null,credentials)).token;
   const second=(await call('login',null,credentials)).token;
+  await call('session',second,{});
   const b=(await call('signup',null,{name:'bob',password})).token;
   const c=(await call('signup',null,{name:'carol',password})).token;
   const photo=new FormData();
@@ -284,6 +288,7 @@ test('self-deletion requires password and confirmation and removes only related 
   const unrelated=await call('media?peer=carol',b,packet());
   const fixture=new DatabaseSync(path);
   const root=path+'.media';
+  assert.equal(fixture.prepare("SELECT max(expires) AS value FROM sessions WHERE name='alice'").get().value,Number.MAX_SAFE_INTEGER);
   const before=filesIn(root);
   assert.equal(before.length,3);
   const keep=fixture.prepare('SELECT path FROM attachments WHERE message_id=?').get(unrelated.id).path;

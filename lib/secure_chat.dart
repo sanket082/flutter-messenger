@@ -40,6 +40,18 @@ class Identity {
   static void forget(String name) => writeLocal(_slot(name), null);
   void save() => writeLocal(_slot(name), backup);
 
+  // Only passed to the local browser session vault. Never sent to the API.
+  Future<String> sessionSeed() async => base64Encode(await _pair.extractPrivateKeyBytes());
+
+  static Future<Identity> resume(String name, String seed, String expected) async {
+    final backup = saved(name);
+    if (backup == null) throw KeyProblem('Restore your chat key.');
+    final pair = await _exchange.newKeyPairFromSeed(base64Decode(seed));
+    final actual = base64Encode((await pair.extractPublicKey()).bytes);
+    if (actual != expected) throw KeyProblem('Wrong chat key.');
+    return Identity._(name,pair,actual,backup);
+  }
+
   // This password-wrapped private key is never uploaded, including at login.
   static Future<Identity> unlock(String name, String password,
       {String? backup, String? expected, int iterations = 600000}) async {

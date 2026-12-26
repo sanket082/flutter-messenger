@@ -21,6 +21,7 @@ class _WidgetApi extends Api {
 void main() {
   testWidgets('switch between login and registration', (tester) async {
     await tester.pumpWidget(const Ripple());
+    await tester.pumpAndSettle();
     expect(find.byType(TextField), findsNWidgets(2));
     await tester.tap(find.text('New to Ripple? Sign up'));
     await tester.pumpAndSettle();
@@ -44,6 +45,8 @@ void main() {
       }
       expect(request.headers['Authorization'], 'Bearer test');
       switch (request.url.path) {
+        case '/session':
+          return ok({'name':'alice'});
         case '/account/delete':
           deletions++;
           final payload = jsonDecode(request.body);
@@ -83,6 +86,7 @@ void main() {
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
     }
+    await tester.pumpAndSettle();
     await tap('New to Ripple? Sign up');
     final fields = find.byType(TextField);
     await tester.enterText(fields.at(0), 'alice');

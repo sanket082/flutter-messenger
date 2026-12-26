@@ -1,3 +1,5 @@
+import 'storage_vm.dart' if (dart.library.js_interop) 'storage_web.dart';
+import 'dart:math';
 import 'secure_chat.dart';
 import 'dart:typed_data';
 import 'dart:async';
@@ -27,6 +29,82 @@ class Api {
   String? expectedKey;
   String? lockReason;
 
+  String _sessionId = '';
+
+  Future<void> _store(String action) async {
+    final session = token;
+    final id = _sessionId;
+    final seed = await identity?.sessionSeed();
+    if (session.isEmpty || token != session || id.isEmpty || id != _sessionId) return;
+    await browserSession(action,endpoint,id,jsonEncode({
+      'id':id,'token':session,'name':name,'seed':seed,
+    }));
+  }
+
+  Future<bool> remember() async {
+    final random = Random.secure();
+    _sessionId = base64UrlEncode(List.generate(16, (_) => random.nextInt(256)));
+    try {
+      await _store('save');
+      if (token.isEmpty) return false;
+      await request('session',{});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> forgetSession() async {
+    final id = _sessionId;
+    _sessionId = '';
+    if (id.isEmpty) return;
+    try { await browserSession('remove',endpoint,id); } catch (_) {
+      // A revoked token cannot pass server validation on the next launch.
+    }
+  }
+
+  Future<void> restoreSession() async {
+    late final RowData saved;
+    try {
+      final raw = await browserSession('read',endpoint);
+      if (raw.isEmpty) return;
+      saved = jsonDecode(raw) as RowData;
+      _sessionId = saved['id'];
+      token = saved['token'];
+    } catch (_) {
+      token = '';
+      return;
+    }
+    final session = token;
+    late final RowData account;
+    try {
+      account = await request('session',{});
+    } on Problem catch (e) {
+      token = '';
+      if (e.status == 401) {
+        await forgetSession();
+        return;
+      }
+      // A network outage must not destroy the saved login.
+      rethrow;
+    }
+    if (token != session || account['name'] != saved['name']) {
+      token = '';
+      await forgetSession();
+      return;
+    }
+    name = account['name'];
+    expectedKey = account['publicKey'];
+    if (saved['seed'] != null && expectedKey != null) {
+      try {
+        final local = await Identity.resume(name,saved['seed'],expectedKey!);
+        if (token == session) identity = local;
+      } catch (_) {
+        lockReason = 'Could not unlock chats. Restore your chat key.';
+      }
+    }
+  }
+
   Future<void> unlock(String password, {String? backup}) async {
     final account = name;
     final session = token;
@@ -48,6 +126,11 @@ class Api {
       expectedKey = local.publicKey;
       identity = local;
       lockReason = null;
+      if (_sessionId.isNotEmpty) {
+        try { await _store('update'); } catch (_) {
+          // The current tab can still use the restored key.
+        }
+      }
     } catch (e) {
       if (session != token) return;
       identity = null;
