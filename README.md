@@ -16,7 +16,13 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 
 Open Ripple and choose **Connect** with the default address. Repeat the reverse command after reconnecting. For independent use without USB, enter a trusted HTTPS API base URL including any API path. Its server must allow the app origin `http://localhost:7357` for HTTP and WebSocket requests. The app serves this origin internally from bundled assets. The current API allows a single origin. Press Android Back to change servers. Sign out before switching servers on a shared device.
 
-Use **My profile → Back up chat key** on your original browser before switching. Restore it in the app after signing in. Back up newly created keys before uninstalling. Calls require the app to be open. This test package has no background push service.
+Use **My profile → Back up chat key** on your original browser before switching. Restore it in the app after signing in. Back up newly created keys before uninstalling. ### Android notifications
+
+Update and restart the Node API for new message and attachment alerts. After signing in with your chat key unlocked, select **Enable** and allow notifications when Android prompts. Press Android Back and select **Notifications** to change this later. Android system settings let you silence the messages and calls channels separately.
+
+Press Home to minimize Ripple. While connected, Ripple shows a low-priority connection status and sends private alerts for new messages, attachments, incoming calls and missed calls. Tap to reopen Ripple. Answer or decline in the app. Foreground use suppresses these alerts. Notification text excludes senders and message contents.
+
+Live alerts use the authenticated socket and a foreground messaging service. Sign-out, **Back → Exit**, removing the task or force-stopping the app stops delivery. Android power management, a disconnected USB tunnel or loss of network can interrupt delivery. There is no offline push or replay. Messages and call history remain available when you reconnect.
 
 The build uses JDK 17, Android platform and build tools 35, and Flutter stable. See `.github/workflows/apk.yml` and `portable/build.sh`. CI generates a disposable test signing key per build. Future test builds signed with another key require uninstalling the previous build, which removes its local data. For repeatable upgrades, build privately with a stable single-key keystore via `RIPPLE_KEYSTORE` and `RIPPLE_PASSWORD`, and increase the manifest version code. Keep credentials out of Git.
 
@@ -57,7 +63,7 @@ After pulling the update, run `npm.cmd ci --ignore-scripts` on Windows or `npm c
 1. Sign in on two devices or browser profiles with different accounts. Both users must have their chat keys unlocked. Open a conversation and select the phone or video camera in its toolbar.
 2. The recipient can accept or decline from any screen while the web app is open. A ringtone plays if the browser allows it. The app requests permission to use the microphone and, for video, the camera only after acceptance. Use HTTPS or localhost.
 3. During the call, mute or unmute, turn the camera off or on, switch cameras if available, or hang up. Use **Play sound** if the browser blocked autoplay. Switching cameras requires a second accessible camera.
-4. Open **Calls** in the inbox toolbar for the 100 most recent calls and their durations. Select an entry to open its chat. A badge counts unseen missed calls, including calls received offline. No push notifications or background ringing when the web app is closed.
+4. Open **Calls** in the inbox toolbar for the 100 most recent calls and their durations. Select an entry to open its chat. A badge counts unseen missed calls, including calls received offline. Browser calls require the site to stay open. See Android notifications for the APK.
 5. Blocking prevents calls in both directions. A call rings for 30 seconds. Each user can participate in one call at a time. Signing out of the calling tab, losing the signaling connection or deleting an account ends the call. Deletion also removes associated call records.
 
 ### Network setup

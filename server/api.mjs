@@ -409,7 +409,7 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
       try {
         const {body,mime,data,filename} = await readMedia(req);
         requireOpen(me,peer);
-        return await media.save(data,path=>{
+        const saved = await media.save(data,path=>{
           checkSession();
           requireOpen(me,peer);
           const sent = Date.now();
@@ -417,16 +417,20 @@ export function messenger(file = 'ripple.sqlite', {ringMs, storyClock = Date.now
           sql('INSERT INTO attachments(message_id,mime,path,bytes,filename) VALUES(?,?,?,?,?)').run(id,mime,path,data.length,filename);
           return {id,sender:me,body,sent,encrypted:1,mime,filename,bytes:data.length};
         });
+        calls.message(peer);
+        return saved;
       } finally {
         uploads--;
       }
     }
     if (path === 'POST /messages') {
       const input = await readBody(req);
+      checkSession();
       requireOpen(me,peer);
       const body = envelope(input.body);
       const sent = Date.now();
       const {lastInsertRowid:id} = sql('INSERT INTO messages(sender,recipient,body,sent,encrypted) VALUES(?,?,?,?,1)').run(me,peer,body,sent);
+      calls.message(peer);
       return {id,sender:me,body,sent,encrypted:1,mime:null,filename:null,bytes:null};
     }
     fail(404,'Unknown endpoint.');

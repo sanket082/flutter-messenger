@@ -26,7 +26,7 @@ test('authenticated calls, history, busy, timeout, blocks and account removal',a
     await request('keys',token,{publicKey:randomBytes(32).toString('base64')});
     return token;
   }
-  async function socket(token){
+  async function socket(token,alerts=false){
     const ws=new WebSocket(base.replace('http','ws')+'calls/socket');
     sockets.push(ws);
     const queue=[],listeners=[];
@@ -44,15 +44,24 @@ test('authenticated calls, history, busy, timeout, blocks and account removal',a
       return msg;
     };
     await once(ws,'open');
-    ws.put({type:'auth',token});
+    ws.put({type:'auth',token,alerts});
     return ws;
   }
   const bad=await socket('bad');
   assert.equal((await once(bad,'close'))[0],4001);
   const alice=await user('alice'),bob=await user('bob'),cara=await user('cara');
-  const a=await socket(alice),b=await socket(bob),c=await socket(cara);
+  const a=await socket(alice),b=await socket(bob,true),c=await socket(cara);
   for(const s of [a,b,c]) await s.get('ready');
   const box=randomBytes(64).toString('base64');
+  const body='e1.'+box;
+  await request('messages?peer=bob',alice,{body});
+  assert.deepEqual(await b.get('message'),{type:'message'});
+  const form=new FormData();
+  form.append('body',body);
+  form.append('file',new Blob([randomBytes(80)]),'sealed.bin');
+  const upload=await fetch(base+'media?peer=bob',{method:'POST',headers:{Authorization:'Bearer '+alice},body:form});
+  assert.equal(upload.status,200);
+  assert.deepEqual(await b.get('message'),{type:'message'});
   function invite(s,peer){
     const id=randomBytes(16).toString('hex');
     s.put({type:'invite',kind:'video',id,peer,box,caller:'impostor'});

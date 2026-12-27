@@ -8,6 +8,7 @@
   window.rippleStart = (base, token, protect, notify) => {
     window.rippleStop();
     let socket, current, reconnect, stopped=false, ready=false, queue=Promise.resolve();
+    const notifyAndroid = event => window.RippleAlerts?.event(event);
     const signal = (call, type, data) => protect(JSON.stringify({
       id:call.id, peer:call.peer, remote:call.remote, kind:call.kind, type, ...data
     }));
@@ -18,6 +19,7 @@
     const finished=new Set();
     function end(c, reason, hangup=false) {
       if (!c || c!==current) return;
+      if (c.incoming) notifyAndroid('dismiss');
       current=null;
       queue=Promise.resolve();
       if (hangup) send({type:'hangup',id:c.id});
@@ -68,6 +70,7 @@
         button(c,'Accept',async()=>{
           if (c.accepting) return;
           c.accepting=true;
+          notifyAndroid('dismiss');
           clearInterval(c.ring);
           c.controls.replaceChildren();
           button(c,'End call',()=>end(c,null,true),'#bf3145');
@@ -188,14 +191,14 @@
     }
     async function receive(m) {
       if (stopped) return;
-      if (m.type==='ready') {ready=true;return;}
+      if (m.type==='ready') {ready=true;notifyAndroid('online');return;}
       if (m.type==='invite') {
         if (current || typeof m.box!=='string') return send({type:'hangup',id:m.id});
         const c={id:m.id,kind:m.kind,peer:m.peer,remote:m.publicKey,incoming:true};
         const sent=Number(await signal(c,'invite',{box:m.box}));
         if (!Number.isFinite(sent) || Math.abs(Date.now()-sent)>120000) throw Error();
         if (stopped || current || !ready || finished.has(m.id)) return send({type:'hangup',id:m.id});
-        current=c; show(c); return;
+        current=c; show(c); notifyAndroid(c.kind==='video'?'video':'voice'); return;
       }
       const c=current;
       if (!c || m.id!==c.id) return;
@@ -225,11 +228,14 @@
       const url=new URL(base+'/calls/socket',location.href);
       url.protocol=url.protocol==='https:'?'wss:':'ws:';
       const ws=socket=new WebSocket(url);
-      ws.onopen=()=>send({type:'auth',token});
+      ws.onopen=()=>send({type:'auth',token,alerts:!!window.RippleAlerts});
       ws.onmessage=e=>{
+        if (stopped || ws!==socket) return;
         const m=JSON.parse(e.data);
+        if (m.type==='message') { notifyAndroid('message'); return; }
         // End immediately even when a permission prompt is still waiting.
         if (m.type==='end') {
+          if (current?.id===m.id && current.incoming && m.reason==='missed') notifyAndroid('missed');
           finished.add(m.id);
           if (finished.size>128) finished.delete(finished.values().next().value);
           if (!current && m.reason==='missed') toast('Missed call');
@@ -243,6 +249,8 @@
         });
       };
       ws.onclose=e=>{
+        if (stopped || ws!==socket) return;
+        notifyAndroid(e.code===4001?'stop':'offline');
         ready=false;
         if (current) end(current,'Call disconnected.');
         if (!stopped && e.code!==4001) reconnect=setTimeout(open,2500);
@@ -266,6 +274,7 @@
     };
     stop=()=>{
       stopped=true;
+      notifyAndroid('stop');
       document.removeEventListener('pointerdown',enableSound);
       audio?.close();
       clearTimeout(reconnect);

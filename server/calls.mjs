@@ -49,6 +49,7 @@ export function installCalls(server, {sql, auth, digest, identity, blocked, ring
         return s.close(4001);
       s.key=digest(m.token);
       s.user=auth(s.key);
+      s.alerts=m.alerts===true;
       if (!s.user || !identity(s.user)) return s.close(4001);
       sockets.add(s);
       send(s,{type:'ready'});
@@ -137,6 +138,11 @@ export function installCalls(server, {sql, auth, digest, identity, blocked, ring
     wss.close();
   });
   return {
+    message(recipient) {
+      for (const s of sockets) {
+        if (s.alerts && s.user===recipient && valid(s)) send(s,{type:'message'});
+      }
+    },
     history(me) {
       return sql('SELECT id,caller,callee,kind,status,started,connected,ended,seen FROM calls WHERE caller=? OR callee=? ORDER BY started DESC LIMIT 100').all(me,me);
     },

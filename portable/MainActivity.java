@@ -31,7 +31,9 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs=getSharedPreferences("ripple",MODE_PRIVATE);
+        AlertService.channels(this);
         web=new WebView(this);
+        web.addJavascriptInterface(new AlertBridge(),"RippleAlerts");
         web.setBackgroundColor(Color.rgb(246,247,252));
         web.setOnApplyWindowInsetsListener((v,i)->{
             v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),
@@ -130,7 +132,7 @@ public final class MainActivity extends Activity {
     static WebResourceResponse missing() {
         return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",null,new ByteArrayInputStream(new byte[0]));
     }
-    void load(String endpoint) { web.loadUrl(SITE+"/?server="+Uri.encode(endpoint)); }
+    void load(String endpoint) { online=false; stopAlerts(); web.loadUrl(SITE+"/?server="+Uri.encode(endpoint)); }
     void configure() {
         EditText input=new EditText(this);
         input.setSingleLine();
@@ -156,13 +158,129 @@ public final class MainActivity extends Activity {
             load(endpoint);
         });
     }
+    static final int ALERT_PERMISSION=4;
+    boolean visible, online, running, prompting;
+    int messages;
+    public final class AlertBridge {
+        @JavascriptInterface public void event(String type) {
+            runOnUiThread(()->{
+                if (!isDestroyed() && !isFinishing() && trusted() && type!=null) alertEvent(type);
+            });
+        }
+    }
+    void alertEvent(String type) {
+        NotificationManager manager=AlertService.manager(this);
+        switch (type) {
+            case "stop":
+                online=false;
+                stopAlerts();
+                return;
+            case "offline":
+            case "online":
+                online=type.equals("online");
+                if (!online) manager.cancel(AlertService.RING);
+                if (running) manager.notify(AlertService.STATUS,AlertService.status(this,online));
+                else syncAlerts();
+                return;
+            case "dismiss":
+                manager.cancel(AlertService.RING);
+                return;
+        }
+        if (!running || !online || visible || !manager.areNotificationsEnabled()) return;
+        switch (type) {
+            case "message":
+                messages++;
+                manager.notify(AlertService.MESSAGE,AlertService.build(this,AlertService.MESSAGES,
+                    messages==1?"New message":messages+" new messages","Open Ripple to read")
+                    .setCategory(Notification.CATEGORY_MESSAGE).setNumber(messages).build());
+                break;
+            case "video":
+            case "voice":
+                manager.notify(AlertService.RING,AlertService.build(this,AlertService.CALLS,
+                    "Incoming "+type+" call","Tap to answer or decline in Ripple")
+                    .setCategory(Notification.CATEGORY_CALL).setTimeoutAfter(30000).build());
+                break;
+            case "missed":
+                manager.notify(AlertService.MISSED,AlertService.build(this,AlertService.CALLS,
+                    "Missed call","Open Ripple to see your call history")
+                    .setCategory(Notification.CATEGORY_MISSED_CALL).build());
+                break;
+        }
+    }
+    void stopAlerts() {
+        running=false;
+        stopService(new Intent(this,AlertService.class));
+        clearAlerts();
+    }
+    void clearAlerts() {
+        messages=0;
+        NotificationManager manager=AlertService.manager(this);
+        manager.cancel(AlertService.MESSAGE);
+        manager.cancel(AlertService.RING);
+        manager.cancel(AlertService.MISSED);
+    }
+    void chooseAlerts() {
+        if (prompting) return;
+        prompting=true;
+        new AlertDialog.Builder(this).setTitle("Background notifications")
+            .setMessage("Get alerts for messages and calls while Ripple is minimized. A connection notification stays visible. Exit stops alerts.")
+            .setPositiveButton("Enable",(d,w)->{
+                prefs.edit().putBoolean("alerts",true).apply();
+                if (Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},ALERT_PERMISSION);
+                } else if (!AlertService.manager(this).areNotificationsEnabled()) {
+                    startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));
+                } else syncAlerts();
+            })
+            .setNegativeButton("Disable",(d,w)->{
+                prefs.edit().putBoolean("alerts",false).apply();
+                stopAlerts();
+            })
+            .setOnDismissListener(d->prompting=false).show();
+    }
+    void syncAlerts() {
+        if (!visible || !online) return;
+        if (!prefs.contains("alerts")) { chooseAlerts(); return; }
+        if (!prefs.getBoolean("alerts",false) || !AlertService.manager(this).areNotificationsEnabled()) {
+            if (running) stopAlerts();
+            return;
+        }
+        if (!running) {
+            try {
+                startForegroundService(new Intent(this,AlertService.class).putExtra("online",true));
+                running=true;
+            } catch (RuntimeException e) { notifyUser("Android could not start background notifications."); }
+        }
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        visible=true;
+        clearAlerts();
+        syncAlerts();
+    }
+    @Override protected void onPause() {
+        visible=false;
+        super.onPause();
+    }
     @Override public void onBackPressed() {
-        new AlertDialog.Builder(this).setTitle("Ripple").setMessage(prefs.getString("server",LOCAL))
-            .setPositiveButton("Resume",null).setNeutralButton("Change server",(d,w)->configure())
-            .setNegativeButton("Exit",(d,w)->finish()).show();
+        new AlertDialog.Builder(this).setTitle("Ripple")
+            .setItems(new String[]{"Resume","Notifications","Change server","Exit"},(d,which)->{
+                if (which==1) chooseAlerts();
+                if (which==2) configure();
+                if (which==3) finish();
+            }).show();
     }
     @Override public void onRequestPermissionsResult(int code,String[] names,int[] grants) {
         super.onRequestPermissionsResult(code,names,grants);
+        if (code==ALERT_PERMISSION) {
+            if (grants.length>0 && grants[0]==PackageManager.PERMISSION_GRANTED) syncAlerts();
+            else {
+                prefs.edit().putBoolean("alerts",false).apply();
+                notifyUser("Notifications off. Use Back → Notifications to enable.");
+            }
+            return;
+        }
         if (code!=PERMISSIONS || pending==null) return;
         PermissionRequest request=pending;
         pending=null;
@@ -194,6 +312,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (picker!=null) picker.onReceiveValue(null);
         if (pending!=null) pending.deny();
+        stopAlerts();
         web.destroy();
         super.onDestroy();
     }

@@ -47,6 +47,8 @@ def page(browser,name):
           'Content-Type':'application/json'},body:JSON.stringify({publicKey})});
         if (!r.ok) throw Error('key registration failed');
       };
+      window.alertEvents=[];
+      window.RippleAlerts={event:kind=>alertEvents.push(kind)};
       window.tracks=[];
       const gum=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
       navigator.mediaDevices.getUserMedia=async opts=>{
@@ -90,7 +92,9 @@ try:
         time.sleep(1)
         for kind in ['video','voice']:
             place(kind)
+            assert b.evaluate("argumentsKind=>alertEvents.includes('online') && alertEvents.at(-1)===argumentsKind", kind)
             button(b,'Accept')
+            b.wait_for_function("alertEvents.at(-1)==='dismiss'")
             for p in [a,b]:
                 p.wait_for_function("window.pc?.connectionState==='connected'")
                 p.wait_for_function("async()=>Array.from((await pc.getStats()).values()).some(s=>s.type==='inbound-rtp'&&s.kind==='audio'&&s.bytesReceived>0)")
