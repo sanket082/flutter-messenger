@@ -16,7 +16,9 @@ $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 
 Open Ripple and choose **Connect** with the default address. Repeat the reverse command after reconnecting. For independent use without USB, enter a trusted HTTPS API base URL including any API path. Its server must allow the app origin `http://localhost:7357` for HTTP and WebSocket requests. The app serves this origin internally from bundled assets. The current API allows a single origin. Press Android Back to change servers. Sign out before switching servers on a shared device.
 
-Use **My profile → Back up chat key** on your original browser before switching. Restore it in the app after signing in. Back up newly created keys before uninstalling. ### Android notifications
+Use **My profile → Back up chat key** on your original browser before switching. Restore it in the app after signing in. Back up newly created keys before uninstalling.
+
+### Android notifications
 
 Update and restart the Node API for new message and attachment alerts. After signing in with your chat key unlocked, select **Enable** and allow notifications when Android prompts. Press Android Back and select **Notifications** to change this later. Android system settings let you silence the messages and calls channels separately.
 
